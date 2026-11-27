@@ -18,7 +18,7 @@ import {
   Database, Wand2, Copy, Download, Clock, X, Check, Trophy, ChevronDown, ChevronUp,
 } from 'lucide-react'
 
-import { api, type OverviewMarket, type AiReviewReport, type DragonTigerStockItem } from '@/lib/api'
+import { api, type OverviewMarket, type AiReviewReport, type DragonTigerStockItem, type DragonTigerHotMoney } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
 import { fmtPct, fmtVolume, priceColorClass } from '@/lib/format'
@@ -1251,6 +1251,27 @@ function _DtStockTable({ items, tab, onOpenStock }: {
                   人气{i.hot_rank}
                 </span>
               )}
+              {/* 上榜席位徽章 (净买额降序, 机构/游资分色) */}
+              {(i.seats ?? []).slice(0, 3).map((s, si) => {
+                const seatNet = s.net_value ?? 0
+                return (
+                  <span
+                    key={`${code}-seat-${si}`}
+                    className={cn(
+                      'ml-1 inline-flex max-w-[130px] items-center rounded px-1 text-[8px] leading-tight',
+                      s.is_org
+                        ? 'border border-violet-500/30 bg-violet-500/10 text-violet-400/90'
+                        : 'border border-border/60 bg-elevated/50 text-muted/90',
+                    )}
+                    title={`${s.is_org ? '机构' : '游资'}席位 ${s.seat_name ?? ''} · 净买 ${fmtVolume(seatNet)}`}
+                  >
+                    <span className="truncate">{s.seat_name ?? '—'}</span>
+                    <span className={cn('ml-0.5 font-mono tabular-nums', priceColorClass(seatNet))}>
+                      {fmtVolume(seatNet)}
+                    </span>
+                  </span>
+                )
+              })}
             </span>
             {/* 净买额: 比例条 + 数值 (红买绿卖, 长度=绝对值占榜首比例) */}
             <span className="relative w-24 shrink-0">
@@ -1294,17 +1315,24 @@ function _DtStockTable({ items, tab, onOpenStock }: {
 }
 
 function _DtSeatList({ seats, onOpenStock }: {
-  seats: { name?: string | null; buying?: number | null; rows?: DragonTigerStockItem[] | null }[]
+  seats: DragonTigerHotMoney[]
   onOpenStock: (s: string) => void
 }) {
   if (!seats.length) {
-    return <p className="py-4 text-center text-[11px] text-muted">本期无游资上榜数据</p>
+    return <p className="py-4 text-center text-[11px] text-muted">本期无席位数据</p>
   }
   return (
     <div className="grid gap-1.5">
-      {seats.map((s, idx) => (
+      {seats.map((s, idx) => {
+        const seatName = s.name ?? (s as any).seat_name ?? null
+        const seatNet = (s as any).net_value ?? s.buying ?? null
+        const seatBuy = (s as any).buy_value ?? null
+        const seatSell = (s as any).sell_value ?? null
+        const isOrg = (s as any).is_org ?? false
+        const stockCount = (s as any).stock_count ?? (s.rows?.length ?? 0)
+        return (
         <div
-          key={`${s.name}-${idx}`}
+          key={`${seatName}-${idx}`}
           className="flex items-start gap-2.5 rounded-btn border border-border/50 bg-elevated/30 px-2.5 py-2 transition-colors hover:border-accent/25"
         >
           <span className={cn('grid h-5 w-5 shrink-0 place-items-center rounded-full font-mono text-[9px] font-bold leading-none', _rankCls(idx))}>
@@ -1312,23 +1340,41 @@ function _DtSeatList({ seats, onOpenStock }: {
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-              <span className="text-[11px] font-medium text-foreground" title={s.name ?? ''}>{s.name ?? '—'}</span>
-              <span className={cn('font-mono text-[10px] tabular-nums', priceColorClass(s.buying ?? null))}>
-                {fmtVolume(s.buying ?? null)}
+              <span className="text-[11px] font-medium text-foreground" title={seatName ?? ''}>
+                {isOrg && (
+                  <span className="mr-1 inline-flex items-center rounded border border-violet-500/30 bg-violet-500/10 px-1 text-[8px] font-medium leading-tight text-violet-400/90">
+                    机构
+                  </span>
+                )}
+                {seatName ?? '—'}
               </span>
+              <span className={cn('font-mono text-[10px] tabular-nums', priceColorClass(seatNet))}>
+                {fmtVolume(seatNet)}
+              </span>
+              {(seatBuy != null || seatSell != null) && (
+                <span className="font-mono text-[9px] tabular-nums text-muted/80">
+                  <span className="text-bull/80">买{fmtVolume(seatBuy)}</span>
+                  <span className="mx-1">/</span>
+                  <span className="text-bear/80">卖{fmtVolume(seatSell)}</span>
+                </span>
+              )}
+              {stockCount > 0 && (
+                <span className="text-[9px] text-muted/70">{stockCount}股</span>
+              )}
             </div>
             <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
               {(s.rows ?? []).map((r, ri) => {
                 const code = _dtCode(r)
+                const rLabel = _dtLabel(r)
                 return (
                 <button
-                  key={`${s.name}-${code}-${ri}`}
+                  key={`${seatName}-${code}-${ri}`}
                   type="button"
                   onClick={() => code && onOpenStock(code)}
                   className="inline-flex items-baseline gap-1.5 rounded-full border border-border/60 bg-surface/60 px-2 py-0.5 text-[10px] transition-all hover:border-accent/40 hover:text-accent"
-                  title={`查看 ${_dtLabel(r)} 详情`}
+                  title={`查看 ${rLabel} 详情`}
                 >
-                  <span>{_dtLabel(r)}</span>
+                  <span>{rLabel}</span>
                   {(() => { const b = boardTag(code); return b && (
                     <span className={`inline-flex items-center self-center rounded border px-1 text-[8px] font-bold leading-tight ${b.color}`}>
                       {b.label}
@@ -1343,7 +1389,8 @@ function _DtSeatList({ seats, onOpenStock }: {
             </div>
           </div>
         </div>
-      ))}
+        )
+      })}
     </div>
   )
 }

@@ -297,6 +297,84 @@ def normalize_hot_money_items(items: object) -> list[dict]:
     return out
 
 
+def enrich_payload(payload: dict) -> dict:
+    """三榜交叉增强 (在 normalize 之后调用, 新拉取与缓存读回共用)。
+
+    1. 名称回填: all 榜带个股中文名, org 榜与游资榜 rows 的 name 为空
+       (aksource 席位数据不带股名) → 用 all 榜 code→name 映射补齐,
+       前端即可显示中文名而非代码。
+    2. 席位反挂: 游资榜的席位明细 (净买额 Top) 反向挂到 all/org 榜每只
+       股票的 seats 字段, 前端股票行直接展示上榜席位, 无需切 tab 对照。
+    """
+    all_b = payload.get("all") if isinstance(payload.get("all"), dict) else None
+    name_map: dict[str, str] = {}
+    if all_b:
+        for it in all_b.get("stock_items") or []:
+            name = it.get("name")
+            code = it.get("thscode")
+            if isinstance(name, str) and name.strip() and isinstance(code, str):
+                name_map[code] = name
+    # 席位 → 股票 反向索引 (含机构与游资席位, 每席位按席位净额排序)
+    hot_b = payload.get("hot_money") if isinstance(payload.get("hot_money"), dict) else None
+    seat_index: dict[str, list[dict]] = {}
+    if hot_b:
+        for seat in hot_b.get("hot_money_items") or []:
+            sname = seat.get("seat_name")
+            if not isinstance(sname, str) or not sname.strip():
+                continue
+            for row in seat.get("rows") or []:
+                code = row.get("thscode")
+                if not isinstance(code, str):
+                    continue
+                seat_index.setdefault(code, []).append({
+                    "seat_name": sname,
+                    "is_org": bool(seat.get("is_org")),
+                    "net_value": row.get("hot_money_item_net_value") if row.get("hot_money_item_net_value") is not None else row.get("net_value"),
+                })
+
+    def _fill_items(board: str) -> None:
+        b = payload.get(board)
+        if not isinstance(b, dict):
+            return
+        items = b.get("stock_items")
+        if not isinstance(items, list):
+            return
+        for it in items:
+            code = it.get("thscode")
+            if isinstance(code, str):
+                if not (isinstance(it.get("name"), str) and it.get("name").strip()):
+                    it["name"] = name_map.get(code)
+                seats = seat_index.get(code)
+                if seats:
+                    # 按该席位在此股的净额降序, 买方在前
+                    it["seats"] = sorted(
+                        seats, key=lambda s: -(s.get("net_value") or 0))
+        # 游资榜 rows 也回填中文名 (席位关联股)
+        if board == "hot_money":
+            for seat in b.get("hot_money_items") or []:
+                for row in seat.get("rows") or []:
+                    code = row.get("thscode")
+                    if isinstance(code, str) and not (
+                        isinstance(row.get("name"), str) and row.get("name").strip()
+                    ):
+                        row["name"] = name_map.get(code)
+
+    for board in ("all", "org"):
+        _fill_items(board)
+    # hot_money 的 rows 在 hot_money_items 下, 单独走
+    if hot_b:
+        for seat in hot_b.get("hot_money_items") or []:
+            rows = seat.get("rows")
+            if isinstance(rows, list):
+                for row in rows:
+                    code = row.get("thscode")
+                    if isinstance(code, str) and not (
+                        isinstance(row.get("name"), str) and row.get("name").strip()
+                    ):
+                        row["name"] = name_map.get(code)
+    return payload
+
+
 def normalize_payload(payload: dict) -> dict:
     """规范化整个龙虎榜容器 (新拉取与历史缓存读回共用)。"""
     for board in ("all", "org"):
@@ -312,7 +390,7 @@ def normalize_payload(payload: dict) -> dict:
             **hot,
             "hot_money_items": normalize_hot_money_items(hot.get("hot_money_items") or []),
         }
-    return payload
+    return enrich_payload(payload)
 
 
 def _cache_path(data_dir: Path, d: date_cls) -> Path:
@@ -400,7 +478,7 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
         if actual is not None and actual < today:
             with contextlib.suppress(OSError):
                 _store_cache(_cache_path(data_dir, actual), payload)
-        return payload
+        return normalize_payload(payload)
     except FuyaoError as e:
         # 显式日期失败 (当日未发布 / 边界日) → 回退上一交易日一次
         if trade_date is not None:
@@ -464,9 +542,14 @@ def build_recap_context(data_dir: Path) -> str:
                 f"{i.get('name')} 机构净买{float(i.get('org_net_value') or 0)/1e8:.2f}亿"
                 for i in sorted(org_items, key=lambda x: x.get("org_net_value") or 0, reverse=True)[:5]))
         if hm_items:
+            # 游资行契约: fuyao 用 name/buying; aksource 用 seat_name/buy_value
             lines.append("活跃游资: " + "; ".join(
-                f"{h.get('name')} 净买{float(h.get('buying') or 0)/1e8:.2f}亿"
-                for h in sorted(hm_items, key=lambda x: x.get('buying') or 0, reverse=True)[:5]))
+                f"{h.get('name') or h.get('seat_name')} "
+                f"净买{float(h.get('buying') or h.get('buy_value') or 0)/1e8:.2f}亿"
+                for h in sorted(
+                    hm_items,
+                    key=lambda x: x.get('buying') or x.get('buy_value') or 0,
+                    reverse=True)[:5]))
         return "\n".join(lines)
     except Exception as e:  # noqa: BLE001 — 摘要失败不影响复盘主流程
         logger.debug("龙虎榜复盘摘要构建失败: %s", e)

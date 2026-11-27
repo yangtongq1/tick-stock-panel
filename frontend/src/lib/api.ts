@@ -802,12 +802,19 @@ export interface DragonTigerStockItem {
   org_buy_num?: number | null
   org_sell_num?: number | null
   concept_list?: { name?: string }[] | null
+  /** 上榜席位明细 (后端由游资榜交叉反挂, 净额降序; 可能为空/缺省) */
+  seats?: { seat_name?: string | null; is_org?: boolean | null; net_value?: number | null }[] | null
 }
 
 export interface DragonTigerHotMoney {
   name?: string | null
   buying?: number | null                    // 席位合计净买入 (元)
   rows?: DragonTigerStockItem[] | null      // 关联股票 (字段同 stock item)
+  is_org?: boolean | null                   // 机构席位标记 (aksource 源)
+  net_value?: number | null                 // 席位净买入 (元, aksource 源)
+  buy_value?: number | null                  // 席位买入总额 (元, aksource 源)
+  sell_value?: number | null                 // 席位卖出总额 (元, aksource 源)
+  stock_count?: number | null                // 关联股票数 (aksource 源)
 }
 
 export interface DragonTigerPayload {

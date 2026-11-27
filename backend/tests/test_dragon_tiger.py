@@ -81,12 +81,75 @@ def test_resolve_older_than_all_partitions_returns_target(data_dir):
     assert dt.resolve_trade_date(data_dir, date(2020, 1, 1)) == date(2020, 1, 1)
 
 
+def _no_source(monkeypatch):
+    """fuyao 未配置 + aksource 不可达 (双源全挂)。"""
+    monkeypatch.setattr(dt, "_provider", lambda: None)
+
+    def _boom(board: str, iso: str | None) -> dict:
+        raise dt._AksourceError("aksource 不可达: connection refused")
+
+    monkeypatch.setattr(dt, "_aksource_dt", _boom)
+
+
 # ---- 状态与缓存 ----
 
-def test_source_unavailable_without_fuyao(data_dir, monkeypatch):
-    monkeypatch.setattr(dt, "_provider", lambda: None)
+def test_no_data_when_both_sources_unavailable(data_dir, monkeypatch):
+    # fuyao 未配置 → aksource 降级; aksource 也不可达 → no_data
+    _no_source(monkeypatch)
     out = dt.get_dragon_tiger(data_dir, None)
-    assert out["state"] == "source_unavailable"
+    assert out["state"] == "no_data"
+    assert "aksource" in out.get("message", "")
+
+
+def test_aksource_fallback_when_fuyao_missing(data_dir, monkeypatch):
+    """fuyao 未配置 → aksource 免费源降级; 三榜契约对齐 + 交叉增强。"""
+    monkeypatch.setattr(dt, "_provider", lambda: None)
+    calls: list[tuple] = []
+
+    def _fake_ak(board: str, iso: str | None) -> dict:
+        calls.append((board, iso))
+        if board == "all":
+            return {
+                "trade_date": "2026-08-28", "stock_count": 1, "count": 1,
+                "stock_items": [{
+                    "thscode": "600519.SH", "ticker": "600519", "name": "贵州茅台",
+                    "net_value": 1.5e8, "change": 0.05,
+                }],
+            }
+        if board == "org":
+            return {
+                "trade_date": iso, "stock_count": 1, "count": 1,
+                "stock_items": [{
+                    "thscode": "600519.SH", "ticker": "600519", "name": None,
+                    "org_net_value": 0.8e8,
+                }],
+            }
+        return {
+            "trade_date": iso, "count": 1,
+            "hot_money_items": [{
+                "seat_name": "机构专用", "is_org": True, "net_value": 0.9e8,
+                "buy_value": 1.2e8, "sell_value": 0.3e8, "stock_count": 1,
+                "rows": [{"thscode": "600519.SH", "ticker": "600519", "name": None,
+                          "net_value": 0.9e8, "hot_money_item_net_value": 0.9e8}],
+            }],
+        }
+
+    monkeypatch.setattr(dt, "_aksource_dt", _fake_ak)
+    out = dt.get_dragon_tiger(data_dir, None)
+    assert out["state"] == "ok"
+    assert out["source"] == "aksource"
+    assert out["trade_date"] == "2026-08-28"
+    # org/hot_money 用 all 榜返回的 trade_date 对齐日期
+    assert calls == [("all", "2026-08-28"), ("org", "2026-08-28"),
+                     ("hot_money", "2026-08-28")]
+    # 名称回填: org 榜与游资榜 rows 由 all 榜交叉补中文名
+    assert out["org"]["stock_items"][0]["name"] == "贵州茅台"
+    assert out["hot_money"]["hot_money_items"][0]["rows"][0]["name"] == "贵州茅台"
+    # 席位反挂: all 榜股票行带上榜席位 (含机构标记与净额)
+    seats = out["all"]["stock_items"][0].get("seats")
+    assert seats and seats[0]["seat_name"] == "机构专用"
+    assert seats[0]["is_org"] is True
+    assert seats[0]["net_value"] == pytest.approx(0.9e8)
 
 
 def test_fetch_stores_cache_then_hits_cache(data_dir, monkeypatch):
@@ -153,8 +216,33 @@ def test_build_recap_context_contains_summary(data_dir, monkeypatch):
 
 
 def test_build_recap_context_empty_without_source(data_dir, monkeypatch):
-    monkeypatch.setattr(dt, "_provider", lambda: None)
+    _no_source(monkeypatch)
     assert dt.build_recap_context(data_dir) == ""
+
+
+def test_build_recap_context_aksource_contract(data_dir, monkeypatch):
+    """aksource 源下摘要用 seat_name/buy_value, 不出现 None。"""
+    monkeypatch.setattr(dt, "_provider", lambda: None)
+
+    def _fake_ak(board: str, iso: str | None) -> dict:
+        if board == "all":
+            return {"trade_date": "2026-08-28", "stock_count": 1, "count": 1,
+                    "stock_items": [{"thscode": "600519.SH", "ticker": "600519",
+                                     "name": "贵州茅台", "net_value": 1.5e8}]}
+        if board == "org":
+            return {"trade_date": iso, "stock_count": 0, "count": 0, "stock_items": []}
+        return {"trade_date": iso, "count": 1, "hot_money_items": [{
+            "seat_name": "机构专用", "is_org": True, "net_value": 0.9e8,
+            "buy_value": 1.2e8, "sell_value": 0.3e8, "stock_count": 1,
+            "rows": [{"thscode": "600519.SH", "ticker": "600519", "name": None,
+                      "net_value": 0.9e8, "hot_money_item_net_value": 0.9e8}],
+        }]}
+
+    monkeypatch.setattr(dt, "_aksource_dt", _fake_ak)
+    ctx = dt.build_recap_context(data_dir)
+    assert "机构专用" in ctx
+    assert "None" not in ctx
+    assert "净买1.20亿" in ctx
 
 
 # ---- thscode 归一化 (2026-10-29 用户反馈: 退市整理期股/B股 thscode=null 进前端) ----
