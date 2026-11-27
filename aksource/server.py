@@ -86,8 +86,12 @@ def to_sina(symbol: str) -> str:
     return f"{suffix.lower()}{code}"
 
 
-def http_get(url: str, retries: int = 3, timeout: float = 6.0) -> str | None:
-    """带重试的 HTTP GET (腾讯接口首次请求常瞬时失败, 快退快重试)"""
+def http_get(url: str, retries: int = 4, timeout: float = 8.0) -> str | None:
+    """带重试的 HTTP GET (腾讯接口首次请求常瞬时失败, 快退快重试)。
+
+    retries=4/timeout=8s (2026-11-27): 新浪日K接口在连续请求下随机超时
+    (实测 ~15-20%), 旧参数 (3次/6s) 全失败概率不低, 补历史日K时整批丢标的。
+    """
     backoff = 0.3
     for i in range(retries):
         try:
@@ -116,41 +120,80 @@ class BatchReq(BaseModel):
 
 
 # ---------------- 日K (新浪 scale=240) ----------------
+
+def _sina_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
+    """拉单只新浪日K。None=请求失败(需重试), []=无数据(退市/null), list=有行。"""
+    txt = http_get(f"{SINA_KLINE}?symbol={s}&scale=240&ma=no&datalen={datalen}")
+    if not txt:
+        return None
+    try:
+        import json as _json
+        arr = _json.loads(txt)
+        if not isinstance(arr, list):
+            return []  # null/空 → 无数据, 不重试
+        out: list[dict] = []
+        for it in arr:
+            out.append({
+                "symbol": sym, "date": str(it.get("day", ""))[:10],
+                "open": float(it.get("open", 0) or 0),
+                "high": float(it.get("high", 0) or 0),
+                "low": float(it.get("low", 0) or 0),
+                "close": float(it.get("close", 0) or 0),
+                "volume": float(it.get("volume", 0) or 0),
+                "amount": 0,
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("daily %s parse fail: %s", s, e)
+        return None
+
+
+def _fetch_daily_symbols(symbols: list[str], start: str, end: str) -> tuple[list[dict], list[str]]:
+    """日K拉取 + 失败二轮补拉。返回 (rows, 仍失败的 symbols)。
+
+    新浪接口在连续请求下随机超时 (实测 ~15-20%), 单轮 3 重试不够。
+    二轮补拉: 第一轮失败标的整体过一遍, 退避后再拉一次; 仍失败的向上报。
+    """
+    rows: list[dict] = []
+    failed: list[str] = []
+
+    def _pull(batch: list[str]) -> list[str]:
+        batch_failed: list[str] = []
+        for sym in batch:
+            s = to_sina(sym)
+            got = _sina_daily_one(sym, s)
+            if got is None:
+                batch_failed.append(sym)
+                continue
+            for it in got:
+                if start <= it["date"] <= end:
+                    rows.append(it)
+        return batch_failed
+
+    failed = _pull(symbols)
+    if failed:
+        time.sleep(1.5)  # 整体退避, 让限流窗口过去
+        retry_failed = _pull(failed)
+        if retry_failed:
+            log.warning("daily: %d/%d symbols failed after retry: %s",
+                        len(retry_failed), len(symbols), retry_failed[:10])
+        failed = retry_failed
+    return rows, failed
+
+
 @app.post("/daily")
 def daily(req: BatchReq) -> dict:
-    rows: list[dict] = []
-    for sym in req.symbols[:100]:
-        s = to_sina(sym)
-        # datalen 上限 1023, 取足够覆盖 start_time
-        datalen = 250
-        txt = http_get(f"{SINA_KLINE}?symbol={s}&scale=240&ma=no&datalen={datalen}")
-        if not txt:
-            continue
-        try:
-            df = pd.read_json(txt.strip('[]'"'"), typ="series") if False else None
-            import json as _json
-            arr = _json.loads(txt)
-            if not arr:
-                continue
-            start = (req.start_time or "2020-01-01")[:10]
-            end = (req.end_time or datetime.now().strftime("%Y-%m-%d"))[:10]
-            for it in arr:
-                d = str(it.get("day", ""))[:10]
-                if not (start <= d <= end):
-                    continue
-                rows.append({
-                    "symbol": sym, "date": d,
-                    "open": float(it.get("open", 0) or 0),
-                    "high": float(it.get("high", 0) or 0),
-                    "low": float(it.get("low", 0) or 0),
-                    "close": float(it.get("close", 0) or 0),
-                    "volume": float(it.get("volume", 0) or 0),
-                    "amount": 0,
-                })
-        except Exception as e:  # noqa: BLE001
-            log.warning("daily %s fail: %s", s, e)
-    log.info("daily %d syms -> %d rows", len(req.symbols), len(rows))
-    return {"data": rows}
+    start = (req.start_time or "2020-01-01")[:10]
+    end = (req.end_time or datetime.now().strftime("%Y-%m-%d"))[:10]
+    syms = req.symbols[:100]
+    rows, failed = _fetch_daily_symbols(syms, start, end)
+    log.info("daily %d syms -> %d rows (failed %d)", len(syms), len(rows), len(failed))
+    resp = {"data": rows}
+    if failed:
+        # 失败上报: TSP 侧 custom provider 契约可识别 error 字段,
+        # 上层 fail-loud 而非静默丢标的
+        resp["error"] = f"{len(failed)} symbols failed: {', '.join(failed[:10])}"
+    return resp
 
 
 # ---------------- 除权因子 (腾讯 qfq/raw 对比推导) ----------------

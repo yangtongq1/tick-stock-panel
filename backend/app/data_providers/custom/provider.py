@@ -206,6 +206,33 @@ class GenericHTTPProvider:
             if on_chunk_done:
                 on_chunk_done(i + 1, len(chunks))
         if failed:
+            # 失败批二轮重拉 (2026-11-27): aksource (新浪上游) 在连续请求下
+            # 随机超时, 单批 100 只丢 15-20% 标的 → 「补几日日K后缺标的」。
+            # 整体退避后把失败标的按原 batch 重新拉一遍, 仍失败的才计入 failed。
+            logger.warning(
+                "custom daily: retrying %d failed symbols after backoff", len(failed))
+            time.sleep(2.0)
+            retry_failed: list[str] = []
+            retry_chunks = chunked(failed, cfg.batch)
+            for i, chunk in enumerate(retry_chunks):
+                sleep_between_batches(i, cfg.rpm)
+                try:
+                    rows = self._request_rows_retry(
+                        cfg, chunk, start_time=start_time, end_time=end_time
+                    )
+                except Exception as e:  # noqa: BLE001
+                    retry_failed.extend(chunk)
+                    logger.warning(
+                        "custom daily: retry batch %d/%d failed (%d symbols): %s",
+                        i + 1, len(retry_chunks), len(chunk), e,
+                    )
+                    continue
+                df = self._mapped_frame(cfg, rows)
+                df = normalize_daily(df, source=self.name)
+                if not df.is_empty():
+                    frames.append(df)
+            failed = retry_failed
+        if failed:
             logger.warning(
                 "custom daily: %d/%d symbols missing due to batch failures: %s",
                 len(failed), len(symbols), ", ".join(failed[:20]),
