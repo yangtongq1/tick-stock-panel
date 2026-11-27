@@ -113,7 +113,7 @@ def test_aksource_fallback_when_fuyao_missing(data_dir, monkeypatch):
                 "trade_date": "2026-08-28", "stock_count": 1, "count": 1,
                 "stock_items": [{
                     "thscode": "600519.SH", "ticker": "600519", "name": "贵州茅台",
-                    "net_value": 1.5e8, "change": 0.05,
+                    "net_value": 1.5e8, "change": 0.05, "net_rate": 0.01,
                 }],
             }
         if board == "org":
@@ -145,6 +145,9 @@ def test_aksource_fallback_when_fuyao_missing(data_dir, monkeypatch):
     # 名称回填: org 榜与游资榜 rows 由 all 榜交叉补中文名
     assert out["org"]["stock_items"][0]["name"] == "贵州茅台"
     assert out["hot_money"]["hot_money_items"][0]["rows"][0]["name"] == "贵州茅台"
+    # 行情回填: org 榜聚合不含行情, 由 all 榜补 change/net_rate (涨跌幅不再显示 —)
+    assert out["org"]["stock_items"][0]["change"] == pytest.approx(0.05)
+    assert out["org"]["stock_items"][0]["net_rate"] == pytest.approx(0.01)
     # 席位反挂: all 榜股票行带上榜席位 (含机构标记与净额)
     seats = out["all"]["stock_items"][0].get("seats")
     assert seats and seats[0]["seat_name"] == "机构专用"

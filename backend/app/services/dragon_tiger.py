@@ -308,12 +308,19 @@ def enrich_payload(payload: dict) -> dict:
     """
     all_b = payload.get("all") if isinstance(payload.get("all"), dict) else None
     name_map: dict[str, str] = {}
+    # all 榜 code → 行情字段 (change/net_rate 等), 回填 org 榜 (aksource org 聚合不含行情)
+    quote_map: dict[str, dict] = {}
     if all_b:
         for it in all_b.get("stock_items") or []:
             name = it.get("name")
             code = it.get("thscode")
             if isinstance(name, str) and name.strip() and isinstance(code, str):
                 name_map[code] = name
+            if isinstance(code, str):
+                quote_map[code] = {
+                    k: it.get(k) for k in ("change", "net_rate", "hot_rank", "range_days")
+                    if it.get(k) is not None
+                }
     # 席位 → 股票 反向索引 (含机构与游资席位, 每席位按席位净额排序)
     hot_b = payload.get("hot_money") if isinstance(payload.get("hot_money"), dict) else None
     seat_index: dict[str, list[dict]] = {}
@@ -344,6 +351,13 @@ def enrich_payload(payload: dict) -> dict:
             if isinstance(code, str):
                 if not (isinstance(it.get("name"), str) and it.get("name").strip()):
                     it["name"] = name_map.get(code)
+                # 行情字段回填 (change/net_rate/hot_rank/range_days): aksource org 榜
+                # 由席位聚合而来不含行情, 用 all 榜同股数据补齐, 前端涨跌幅不再显示 —
+                q = quote_map.get(code)
+                if q:
+                    for k, v in q.items():
+                        if it.get(k) is None:
+                            it[k] = v
                 seats = seat_index.get(code)
                 if seats:
                     # 按该席位在此股的净额降序, 买方在前
