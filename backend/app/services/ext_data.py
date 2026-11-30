@@ -717,11 +717,13 @@ def normalize_symbol(series: pl.Series, lookup: dict[str, str] | None = None) ->
             mapped = _lookup.get(val)
             if mapped:
                 return mapped
-            # 兜底规则
+            # 兜底规则: 6开头沪 / 92/43/83/87 北交所 / 其余深
+            # (92 开头 2024 后统一北交所代码段; lookup 未命中时防误判 .SZ)
             if val.startswith(("6",)):
                 return f"{val}.SH"
-            else:
-                return f"{val}.SZ"
+            if val.startswith(("92", "43", "83", "87")):
+                return f"{val}.BJ"
+            return f"{val}.SZ"
         return val
 
     return series.map_elements(_fix_one, return_dtype=pl.Utf8)
