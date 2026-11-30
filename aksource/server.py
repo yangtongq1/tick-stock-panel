@@ -130,6 +130,8 @@ def _qt_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
     """拉单只腾讯日K (不复权, 含成交额)。None=请求失败(需重试), []=无数据。
 
     param=代码,day,,,{datalen}, 末段空 = 不复权 (raw)。
+    量纲: 列5 成交量单位为手 (与库内既有量纲一致, 不做 ×100),
+    列8 成交额单位为万元 → ×10000 转元。
     """
     txt = http_get(f"{QT_NEWFQKLINE}?param={s},day,,,{datalen},", retries=3, timeout=10.0)
     if not txt:
@@ -150,8 +152,7 @@ def _qt_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
                     "symbol": sym, "date": str(it[0])[:10],
                     "open": float(it[1] or 0), "close": float(it[2] or 0),
                     "high": float(it[3] or 0), "low": float(it[4] or 0),
-                    # 列5 成交量(手) → 股; 列8 成交额(万元) → 元
-                    "volume": float(it[5] or 0) * 100,
+                    "volume": float(it[5] or 0),
                     "amount": float(it[8] or 0) * 10000,
                 })
             except (ValueError, TypeError):
@@ -163,7 +164,10 @@ def _qt_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
 
 
 def _sina_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
-    """拉单只新浪日K (降级源, 无成交额)。None=请求失败, []=无数据。"""
+    """拉单只新浪日K (降级源, 无成交额)。None=请求失败, []=无数据。
+
+    新浪 volume 单位为股 → ÷100 转手, 与库内既有量纲 (手) 对齐。
+    """
     txt = http_get(f"{SINA_KLINE}?symbol={s}&scale=240&ma=no&datalen={datalen}")
     if not txt:
         return None
@@ -174,13 +178,14 @@ def _sina_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
             return []  # null/空 → 无数据, 不重试
         out: list[dict] = []
         for it in arr:
+            vol = float(it.get("volume", 0) or 0)
             out.append({
                 "symbol": sym, "date": str(it.get("day", ""))[:10],
                 "open": float(it.get("open", 0) or 0),
                 "high": float(it.get("high", 0) or 0),
                 "low": float(it.get("low", 0) or 0),
                 "close": float(it.get("close", 0) or 0),
-                "volume": float(it.get("volume", 0) or 0),
+                "volume": vol / 100.0,
                 "amount": 0,
             })
         return out
