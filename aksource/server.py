@@ -1756,7 +1756,7 @@ def _dt_stock_rows(date_iso: str) -> list[dict]:
         if not stype.startswith("058001001"):  # 只保留 A 股个股
             continue
         code = str(it.get("SECURITY_CODE") or "")
-        if not code:
+        if not code or _dt_is_cb(code):
             continue
         row = {
             "thscode": str(it.get("SECUCODE") or code),
@@ -1783,11 +1783,22 @@ def _dt_stock_rows(date_iso: str) -> list[dict]:
     return list(agg.values())
 
 
+def _dt_is_cb(code: str) -> bool:
+    """可转债代码段: 11x/12x 开头 (110/113/118 沪, 123/127/128 深)。
+
+    席位明细表无 SECURITY_TYPE_CODE 字段, 按代码段过滤。
+    A 股代码无 11/12 开头段, 规则无歧义 (北交所 43/83/87/92 开头)。
+    """
+    return code.startswith(("11", "12"))
+
+
 def _dt_seat_rows(date_iso: str) -> list[dict]:
     """买卖席位明细 (buy/sell 两表合并 → 席位级聚合)。
 
     返回席位行: 席位名/买入总额/卖出总额/净额/关联股票 rows。
     机构席位 (OPERATEDEPT_NAME 含 '机构') 单独标记, 供 org 榜复用。
+    可转债在聚合前丢弃 (2026-11-30): 席位买卖额与关联股保持一致,
+    不出现席位总额含转债而列表无转债的口径错位。
     """
     buy = _dc_get("RPT_BILLBOARD_DAILYDETAILSBUY", date_iso)
     sell = _dc_get("RPT_BILLBOARD_DAILYDETAILSSELL", date_iso)
@@ -1799,6 +1810,8 @@ def _dt_seat_rows(date_iso: str) -> list[dict]:
             if not sk:
                 continue
             code = str(it.get("SECURITY_CODE") or "")
+            if _dt_is_cb(code):
+                continue
             s = seats.setdefault(sk, {
                 "seat": it.get("OPERATEDEPT_NAME"),
                 "is_org": "机构" in str(it.get("OPERATEDEPT_NAME") or ""),
