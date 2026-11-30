@@ -119,10 +119,51 @@ class BatchReq(BaseModel):
     latest: bool | None = None
 
 
-# ---------------- 日K (新浪 scale=240) ----------------
+# ---------------- 日K (腾讯 newfqkline 主源, 新浪 scale=240 降级) ----------------
+# 新浪日K不返回成交额 (amount 恒 0), 全市场 kline_daily 的 amount 列长期缺失。
+# 腾讯 newfqkline 返回 11 列: [date, open, close, high, low, 成交量(手), {},
+# 换手%, 成交额(万元), ...] — 本机/云服务器两端实测可达, BJ 股同样支持。
+QT_NEWFQKLINE = "http://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+
+
+def _qt_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
+    """拉单只腾讯日K (不复权, 含成交额)。None=请求失败(需重试), []=无数据。
+
+    param=代码,day,,,{datalen}, 末段空 = 不复权 (raw)。
+    """
+    txt = http_get(f"{QT_NEWFQKLINE}?param={s},day,,,{datalen},", retries=3, timeout=10.0)
+    if not txt:
+        return None
+    try:
+        import json as _json
+        data = (_json.loads(txt).get("data") or {})
+        node = data.get(s) or {}
+        rows = node.get("day") or node.get("qfqday") or []
+        if not isinstance(rows, list):
+            return []
+        out: list[dict] = []
+        for it in rows:
+            if not isinstance(it, (list, tuple)) or len(it) < 9:
+                continue
+            try:
+                out.append({
+                    "symbol": sym, "date": str(it[0])[:10],
+                    "open": float(it[1] or 0), "close": float(it[2] or 0),
+                    "high": float(it[3] or 0), "low": float(it[4] or 0),
+                    # 列5 成交量(手) → 股; 列8 成交额(万元) → 元
+                    "volume": float(it[5] or 0) * 100,
+                    "amount": float(it[8] or 0) * 10000,
+                })
+            except (ValueError, TypeError):
+                continue
+        return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("daily(qt) %s parse fail: %s", s, e)
+        return None
+
 
 def _sina_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
-    """拉单只新浪日K。None=请求失败(需重试), []=无数据(退市/null), list=有行。"""
+    """拉单只新浪日K (降级源, 无成交额)。None=请求失败, []=无数据。"""
     txt = http_get(f"{SINA_KLINE}?symbol={s}&scale=240&ma=no&datalen={datalen}")
     if not txt:
         return None
@@ -151,6 +192,9 @@ def _sina_daily_one(sym: str, s: str, datalen: int = 250) -> list[dict] | None:
 def _fetch_daily_symbols(symbols: list[str], start: str, end: str) -> tuple[list[dict], list[str]]:
     """日K拉取 + 失败二轮补拉。返回 (rows, 仍失败的 symbols)。
 
+    主路: 腾讯 newfqkline (含成交额 amount)。腾讯单股失败的标的降级新浪日K
+    (无成交额, amount=0 保底); 新浪也失败的进入二轮补拉 (同主路再过一遍)。
+
     新浪接口在连续请求下随机超时 (实测 ~15-20%), 单轮 3 重试不够。
     二轮补拉: 第一轮失败标的整体过一遍, 退避后再拉一次; 仍失败的向上报。
     """
@@ -161,7 +205,9 @@ def _fetch_daily_symbols(symbols: list[str], start: str, end: str) -> tuple[list
         batch_failed: list[str] = []
         for sym in batch:
             s = to_sina(sym)
-            got = _sina_daily_one(sym, s)
+            got = _qt_daily_one(sym, s)
+            if got is None:  # 腾讯请求失败 → 新浪降级
+                got = _sina_daily_one(sym, s)
             if got is None:
                 batch_failed.append(sym)
                 continue
@@ -946,8 +992,12 @@ def _em_board_members(client: Any, bk: str) -> list[dict]:
     return out
 
 
-def _refresh_boards(kind: str) -> list[dict]:
-    """全量刷新一类板块: 目录 + 逐板块成分 (8 并发), 返回反转行。"""
+def _refresh_boards(kind: str) -> tuple[list[dict], int, int]:
+    """全量刷新一类板块: 目录 + 逐板块成分 (8 并发)。
+
+    返回 (rows, ok, total): rows 为反转行, ok = 拿到成分的板块数,
+    total = 目录板块总数。ok/total 供端点做质量门禁判定。
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     client = _em_client()
@@ -971,7 +1021,7 @@ def _refresh_boards(kind: str) -> list[dict]:
         "boards %s refresh: %d boards (%d ok), %d stocks",
         kind, len(catalog), ok, len(rows),
     )
-    return rows
+    return rows, ok, len(catalog)
 
 
 def _boards_rows(catalog: list[dict]) -> list[dict]:
@@ -1067,8 +1117,13 @@ def _sina_board_members(client: Any, node_id: str, count: int) -> list[dict]:
     return out
 
 
-def _refresh_boards_sina(kind: str) -> list[dict]:
-    """新浪降级全量刷新: 目录 + 逐板块成分 (8 并发)。"""
+def _refresh_boards_sina(kind: str) -> tuple[list[dict], int, int]:
+    """新浪降级全量刷新: 目录 + 逐板块成分 (8 并发)。
+
+    返回 (rows, ok, total), 同 _refresh_boards —— 新浪目录天然比东财小
+    (行业 49 vs 496, 概念 200 vs 562), 成功率按自身目录口径计算,
+    门禁阈值两边一致适用。
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     catalog = _sina_board_catalog(kind)
@@ -1093,7 +1148,10 @@ def _refresh_boards_sina(kind: str) -> list[dict]:
         "boards %s refresh (sina fallback): %d boards (%d ok), %d stocks",
         kind, len(catalog), ok, len(rows),
     )
-    return rows
+    return rows, ok, len(catalog)
+
+
+BOARDS_MIN_OK_RATIO = 0.90  # 板块成分成功率门禁: 低于阈值拒绝返回 (防残缺数据污染 snapshot 表)
 
 
 @app.get("/boards")
@@ -1103,6 +1161,10 @@ def boards(kind: str = "concept") -> dict:
     输出行: {股票代码, 股票简称, board_list} — board_list 为该股归属的
     全部板块名, ";" 分隔。TSP 侧 field_map 把 board_list 映射到目标列
     (概念表 → 所属概念 / 行业表 → 所属同花顺行业)。缓存 10 分钟。
+
+    质量门禁: 成分拉取成功的板块占比 < 90% 时返回空 data + error,
+    不写缓存 (TSP 侧 fetch_and_ingest 对空行抛错, 残缺数据不会 merge
+    进 snapshot 表)。东财被风控部分拉空 / 新浪降级源目录不全均适用。
     """
     kind = (kind or "concept").strip().lower()
     if kind not in ("concept", "industry"):
@@ -1114,11 +1176,21 @@ def boards(kind: str = "concept") -> dict:
             return {"data": st["rows"]}
 
     # 主路: 东财 push2 clist; 被风控/不可达时降级新浪目录+成分接口
+    # 两源统一返回 (rows, ok, total), 端点按成功率门禁判定
     try:
-        rows = _refresh_boards(kind)
+        rows, ok, total = _refresh_boards(kind)
     except Exception as e:  # noqa: BLE001
         log.warning("boards %s 东财源失败 (%s), 切换新浪降级源", kind, e)
-        rows = _refresh_boards_sina(kind)
+        try:
+            rows, ok, total = _refresh_boards_sina(kind)
+        except Exception as e2:  # noqa: BLE001
+            log.error("boards %s 新浪降级源也失败: %s", kind, e2)
+            return {"data": [], "error": f"板块拉取失败: 东财源 ({e}); 新浪降级源 ({e2})"}
+
+    if total <= 0 or ok < total * BOARDS_MIN_OK_RATIO:
+        msg = f"板块拉取不完整 ({ok}/{total} 板块有成分), 拒绝返回残缺数据"
+        log.warning("boards %s 质量门禁拦截: %s", kind, msg)
+        return {"data": [], "error": msg}
 
     with _BOARDS_LOCK:
         _BOARDS_CACHE[kind] = {"rows": rows, "last_ok": time.time()}

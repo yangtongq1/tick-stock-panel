@@ -5,13 +5,13 @@
   "side": "sell",
   "qty": 1400,
   "order_type": "next_open",
-  "status": "pending",
+  "status": "filled",
   "ref_price": 0.85,
-  "postponed": 1,
+  "postponed": 2,
   "source": "manual",
   "created_at": "2026-11-18T11:29:45.771602+08:00",
-  "filled_at": null,
-  "fill_price": null,
-  "fees": null,
+  "filled_at": "2026-11-27T17:17:03.230511+08:00",
+  "fill_price": 1.1094,
+  "fees": 6.55,
   "reason": null
 }

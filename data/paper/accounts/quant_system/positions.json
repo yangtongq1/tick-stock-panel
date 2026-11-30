@@ -1,11 +1,11 @@
 {
-  "updated_at": "2026-11-19T19:17:01.270596+08:00",
+  "updated_at": "2026-11-27T17:17:03.237513+08:00",
   "positions": {
     "603196.SH": {
       "asset_type": "stock",
       "qty": 300,
       "avg_cost": 14.2271,
-      "available_qty": 100,
+      "available_qty": 300,
       "lots": [
         {
           "date": "2026-11-16",
@@ -33,7 +33,7 @@
       "asset_type": "stock",
       "qty": 500,
       "avg_cost": 11.84592,
-      "available_qty": 100,
+      "available_qty": 500,
       "lots": [
         {
           "date": "2026-11-16",
@@ -85,7 +85,7 @@
       "asset_type": "stock",
       "qty": 200,
       "avg_cost": 12.18105,
-      "available_qty": 100,
+      "available_qty": 200,
       "lots": [
         {
           "date": "2026-11-16",
@@ -144,7 +144,7 @@
       "asset_type": "stock",
       "qty": 400,
       "avg_cost": 6.2806,
-      "available_qty": 300,
+      "available_qty": 400,
       "lots": [
         {
           "date": "2026-11-17",
@@ -160,7 +160,7 @@
       "asset_type": "stock",
       "qty": 1200,
       "avg_cost": 8.582633,
-      "available_qty": 600,
+      "available_qty": 1200,
       "lots": [
         {
           "date": "2026-11-17",
@@ -183,7 +183,7 @@
       "asset_type": "stock",
       "qty": 1400,
       "avg_cost": 4.1921,
-      "available_qty": 600,
+      "available_qty": 1400,
       "lots": [
         {
           "date": "2026-11-17",
@@ -199,7 +199,7 @@
       "asset_type": "stock",
       "qty": 1800,
       "avg_cost": 3.386156,
-      "available_qty": 800,
+      "available_qty": 1800,
       "lots": [
         {
           "date": "2026-11-17",
@@ -227,7 +227,7 @@
       "asset_type": "stock",
       "qty": 200,
       "avg_cost": 20.97045,
-      "available_qty": 100,
+      "available_qty": 200,
       "lots": [
         {
           "date": "2026-11-17",
@@ -243,7 +243,7 @@
       "asset_type": "stock",
       "qty": 500,
       "avg_cost": 5.91898,
-      "available_qty": 100,
+      "available_qty": 500,
       "lots": [
         {
           "date": "2026-11-17",
@@ -283,7 +283,7 @@
       "asset_type": "stock",
       "qty": 200,
       "avg_cost": 12.5012,
-      "available_qty": 100,
+      "available_qty": 200,
       "lots": [
         {
           "date": "2026-11-17",
@@ -311,7 +311,7 @@
       "asset_type": "stock",
       "qty": 300,
       "avg_cost": 17.872233,
-      "available_qty": 200,
+      "available_qty": 300,
       "lots": [
         {
           "date": "2026-11-17",
@@ -327,7 +327,7 @@
       "asset_type": "stock",
       "qty": 200,
       "avg_cost": 30.6653,
-      "available_qty": 100,
+      "available_qty": 200,
       "lots": [
         {
           "date": "2026-11-17",
@@ -343,7 +343,7 @@
       "asset_type": "stock",
       "qty": 400,
       "avg_cost": 6.93345,
-      "available_qty": 100,
+      "available_qty": 400,
       "lots": [
         {
           "date": "2026-11-17",
@@ -371,7 +371,7 @@
       "asset_type": "stock",
       "qty": 200,
       "avg_cost": 6.8484,
-      "available_qty": 100,
+      "available_qty": 200,
       "lots": [
         {
           "date": "2026-11-17",
@@ -411,7 +411,7 @@
       "asset_type": "stock",
       "qty": 200,
       "avg_cost": 21.72585,
-      "available_qty": 100,
+      "available_qty": 200,
       "lots": [
         {
           "date": "2026-11-17",
@@ -487,7 +487,7 @@
       "asset_type": "stock",
       "qty": 1400,
       "avg_cost": 1.996714,
-      "available_qty": 800,
+      "available_qty": 1400,
       "lots": [
         {
           "date": "2026-11-17",
@@ -508,21 +508,16 @@
     },
     "600567.SH": {
       "asset_type": "stock",
-      "qty": 1400,
-      "avg_cost": 0.903971,
-      "available_qty": 1400,
-      "lots": [
-        {
-          "date": "2026-11-17",
-          "qty": 1400
-        }
-      ]
+      "qty": 0,
+      "avg_cost": 0.0,
+      "available_qty": 0,
+      "lots": []
     },
     "600683.SH": {
       "asset_type": "stock",
       "qty": 1000,
       "avg_cost": 7.0585,
-      "available_qty": 500,
+      "available_qty": 1000,
       "lots": [
         {
           "date": "2026-11-17",
@@ -569,7 +564,7 @@
       "asset_type": "stock",
       "qty": 200,
       "avg_cost": 24.7023,
-      "available_qty": 100,
+      "available_qty": 200,
       "lots": [
         {
           "date": "2026-11-17",
@@ -623,7 +618,7 @@
       "asset_type": "stock",
       "qty": 200,
       "avg_cost": 10.13005,
-      "available_qty": 100,
+      "available_qty": 200,
       "lots": [
         {
           "date": "2026-11-17",
