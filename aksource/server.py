@@ -1434,17 +1434,22 @@ def _mf_stock_rows(num: int = 200) -> list[dict]:
     return out
 
 
-def _mf_board_rows(kind: str = "hangye") -> list[dict]:
-    """板块资金流排行: 东财 push2 clist 主源 (496 板块), 新浪 fallback (48)。
+def _mf_board_rows(kind: str = "hangye") -> tuple[list[dict], str | None]:
+    """板块资金流排行: 东财 datacenter 报表主源, 新浪 fallback (48)。
 
-    东财 fs=m:90+t:2 为全部 A 股板块 (行业+概念统一), f62=主力净流入;
-    新浪源按 fenlei=hangye/gn 分类, 仅 48/100 板块 — 作为东财失败时的降级。
+    返回 (rows, data_date):
+      data_date = 数据实际所属交易日 (东财报表 TRADE_DATE)。RPT_INDUSTRY_FUNDFLOW
+      是盘后定稿报表, 盘中查当日返回空 → 逐日回退取最近有数据日, 此时数据
+      属于历史日而非今日。显式携带 data_date 让消费端 (TSP ext_pull) 校验
+      「数据日期 == 目标分区日期」, 拒绝把旧日数据写进今日分区 (2026-11-30
+      实测: 11-30 全天 11 批拉的全是 11-27 定稿值, 日期错位根因)。
+      新浪 fallback 是当日快照接口, data_date=None (不校验)。
     """
     # ---- 东财主源 ----
     try:
-        rows = _em_board_flow_rows()
+        rows, data_date = _em_board_flow_rows()
         if rows:
-            return rows
+            return rows, data_date
     except Exception as e:  # noqa: BLE001
         log.warning("东财板块资金流失败, 回退新浪: %s", e)
     # ---- 新浪降级 (原实现) ----
@@ -1472,14 +1477,18 @@ def _mf_board_rows(kind: str = "hangye") -> list[dict]:
             "净流入": _f("netamount"),
             "净流入率": _f("ratioamount"),
         })
-    return out
+    return out, None
 
 
-def _em_board_flow_rows() -> list[dict]:
+def _em_board_flow_rows() -> tuple[list[dict], str]:
     """东财板块资金流 (datacenter RPT_INDUSTRY_FUNDFLOW): 一级行业板块, 主力净流入降序。
+
+    返回 (rows, data_date): data_date = 报表实际所属交易日 (回退后可能早于今日)。
 
     2026-11-26 实测: push2 clist 接口对云服务器 IP 间歇性拒绝 (连发 3 页后重置),
     datacenter-web 域稳定 → 改用此报表。当日未发布时逐日回退 (最多 7 自然日)。
+    2026-11-30 实测: 该报表为盘后定稿报表 — 盘中查当日返回空, 逐日回退会取到
+    T-1/T-2 定稿值; data_date 让消费端能识别「这批数据不是今天的」。
     字段映射 (与新浪源 ext_fund_flow_board 列对齐):
       BOARD_CODE/BOARD_NAME/CHANGE_RATE/NET_INFLOW/NET_INFLOW_RATIO
       SUPERDEAL_NET=超大单净流入, BIGDEAL_NET=大单净流入
@@ -1527,7 +1536,7 @@ def _em_board_flow_rows() -> list[dict]:
             "净流入率": _f("NET_INFLOW_RATIO"),
         })
     out.sort(key=lambda x: -(x.get("净流入") or 0))
-    return out
+    return out, d
 
 
 @app.get("/fund_flow")
@@ -1539,35 +1548,39 @@ def fund_flow(
     """资金流向 (新浪源)。
 
     kind=stock     : 个股资金流排行 (今日, 净流入降序, num 上限 1000)
-    kind=hangye    : 行业板块资金流排行
-    kind=gainian   : 概念板块资金流排行
+    kind=hangye    : 行业板块资金流排行 (data_date = 数据实际交易日)
+    kind=gainian   : 概念板块资金流排行 (同 hangye)
     盘中缓存 5 分钟; refresh=true 绕过。
+    板块类响应携带 data_date: 盘后定稿报表盘中回退取的是历史日数据,
+    消费端须校验 data_date 与目标分区日期一致才可写入。
     """
     kind = (kind or "stock").strip().lower()
     num = max(1, min(int(num), 1000)) if kind == "stock" else 100
     with _MF_LOCK:
         st = _MF_CACHE.get(kind)
         if st and not refresh and time.time() - st["last_ok"] < _MF_TTL:
-            return {"data": st["rows"], "kind": kind}
+            return {"data": st["rows"], "kind": kind, "data_date": st.get("data_date")}
 
+    data_date: str | None = None
     try:
         if kind == "stock":
             rows = _mf_stock_rows(num)
         elif kind in ("hangye", "gainian"):
-            rows = _mf_board_rows("hangye" if kind == "hangye" else "gn")
+            rows, data_date = _mf_board_rows("hangye" if kind == "hangye" else "gn")
         else:
             return {"data": [], "error": "kind 必须为 stock / hangye / gainian"}
     except Exception as e:  # noqa: BLE001
         with _MF_LOCK:
             stale = _MF_CACHE.get(kind)
         if stale:
-            return {"data": stale["rows"], "kind": kind, "stale": True}
+            return {"data": stale["rows"], "kind": kind,
+                    "data_date": stale.get("data_date"), "stale": True}
         return {"data": [], "error": f"新浪资金流接口失败: {e}", "kind": kind}
 
     with _MF_LOCK:
-        _MF_CACHE[kind] = {"rows": rows, "last_ok": time.time()}
-    log.info("fund_flow %s: %d rows", kind, len(rows))
-    return {"data": rows, "kind": kind}
+        _MF_CACHE[kind] = {"rows": rows, "last_ok": time.time(), "data_date": data_date}
+    log.info("fund_flow %s: %d rows (data_date=%s)", kind, len(rows), data_date)
+    return {"data": rows, "kind": kind, "data_date": data_date}
 
 
 # ---------------------------------------------------------------------------

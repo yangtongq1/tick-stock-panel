@@ -322,6 +322,40 @@ def _assert_rows_date_if_dated(pull: PullConfig, rows: list[dict], day: date) ->
         _assert_rows_date(rows, day)
 
 
+def _response_data_date(payload: Any) -> str | None:
+    """从响应顶层提取数据实际日期 (data_date 字段, ISO YYYY-MM-DD)。
+
+    数据源 (如 aksource /fund_flow) 在「快照接口返回的是历史日定稿数据」时
+    携带 data_date 声明数据的真实所属交易日。字段不存在/不合法返回 None
+    (调用方跳过校验 — 旧版数据源没有该字段)。
+    """
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("data_date")
+    if raw is None:
+        return None
+    try:
+        return datetime.strptime(str(raw)[:10], "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        return None
+
+
+def _assert_data_date(data_date: str | None, day: date, config_id: str) -> None:
+    """数据日期契约: data_date 存在且 ≠ 目标分区日期时 fail-closed 拒写。
+
+    背景 (2026-11-30 板块资金流日期错位): 东财 RPT_INDUSTRY_FUNDFLOW 是
+    盘后定稿报表, aksource 盘中拉取时逐日回退取到 T-1/T-2 定稿值, 但旧值
+    被写进了当日分区 — 整天 11 批全是前一交易日的数据。数据源声明 data_date
+    后, 此处校验「数据日期 == 目标分区日期」, 不一致即拒绝, 让定时任务
+    记录失败而不是污染分区。
+    """
+    if data_date and data_date != day.isoformat():
+        raise ValueError(
+            f"[{config_id}] 接口返回的数据日期 {data_date} 与目标分区 "
+            f"{day.isoformat()} 不一致 (盘中回退取了历史定稿数据), 已拒绝写入该分区"
+        )
+
+
 async def _request_json(
     pull: PullConfig, config_id: str, day: date | None = None,
     extra_params: dict[str, str] | None = None,
@@ -422,12 +456,15 @@ async def _fetch_rows_for_date(config: ExtConfig, target_date: date, data_dir=No
     elif pull.page_param and pull.method.upper() == "GET":
         collected: list[dict] = []
         page = pull.page_start
+        first_payload: Any = None
         for _ in range(pull.max_pages):
             # since 是结果集过滤器, 与页码参数一起每页携带
             extra: dict[str, str] = {**(since_extra or {}), pull.page_param: str(page)}
             if pull.page_size_param and pull.page_size > 0:
                 extra[pull.page_size_param] = str(pull.page_size)
             data = await _request_json(pull, config.id, day=target_date, extra_params=extra)
+            if first_payload is None:
+                first_payload = data
             page_rows = _parse_rows_payload(config, pull, data)
             if not page_rows:
                 break
@@ -442,9 +479,11 @@ async def _fetch_rows_for_date(config: ExtConfig, target_date: date, data_dir=No
                 config.id, pull.max_pages,
             )
         rows = collected
+        _assert_data_date(_response_data_date(first_payload), target_date, config.id)
     else:
         data = await _request_json(pull, config.id, day=target_date, extra_params=since_extra)
         rows = _parse_rows_payload(config, pull, data)
+        _assert_data_date(_response_data_date(data), target_date, config.id)
 
     # 校验可关联标的的字段：直接 symbol/code，或配置里声明的映射源列。
     # 市场级表 (market_level, 行=全市场一条, 无标的列) 跳过该校验。
@@ -897,6 +936,37 @@ class PullScheduler:
 
                 if pull.schedule_time:
                     await self._run_daily_at(config.id, store, pull.schedule_time)
+                    continue
+
+                # 交易日过滤: 间隔制同样跳过非计划日 (周六日)。
+                # 修复: trading_only 此前只在固定时刻制 (_run_daily_at) 生效,
+                # 间隔制全天照跑 — 2026-11-28/29 (周六日) ext_fund_flow_board
+                # 各拉 11 批, 盘后定稿报表的数据全是 11-27 的值, 污染了
+                # 周末分区。跳过时与时间窗口外同一口径: 记 skipped 不拉取。
+                if not _is_scheduled_day(cn_now(), pull):
+                    fresh.pull.last_run = datetime.now(timezone.utc).isoformat()
+                    fresh.pull.last_status = "skipped"
+                    fresh.pull.last_message = "非计划日 (schedule_trading_only)"
+                    await run_ext_data_io(store.upsert, fresh, keep_strategy_cache=True)
+                    logger.info(
+                        "PullScheduler: %s skipped (not a scheduled day)", config.id
+                    )
+                    # 睡到次日 00:05 (北京时间) 再重读 — 周六跳过后周日/周一
+                    # 需要恢复评估。分片睡眠让中途改配置 (停用/改间隔) 一分钟内生效。
+                    nxt = cn_now().replace(
+                        hour=0, minute=5, second=0, microsecond=0
+                    ) + timedelta(days=1)
+                    remaining = (nxt - cn_now()).total_seconds()
+                    while remaining > 0 and self._running:
+                        chunk = min(_DAILY_POLL_SECONDS, remaining)
+                        await asyncio.sleep(chunk)
+                        remaining -= chunk
+                        # 中途被停用/切换模式 → 立即交回外层重读
+                        fresh = await run_ext_data_io(store.get, config.id)
+                        if not fresh or not fresh.pull or not fresh.pull.enabled:
+                            break
+                        if fresh.pull.schedule_time:
+                            break
                     continue
 
                 # 时间窗口检查: 不在窗口内则跳过本次拉取

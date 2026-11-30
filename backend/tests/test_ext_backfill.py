@@ -247,6 +247,60 @@ async def test_fetch_rows_empty_returns_empty_list(fake_http):
     assert await fetch_rows_for_date(_cfg(), date(2026, 1, 5)) == []
 
 
+# ── data_date 契约 (盘后定稿报表盘中回退防污染) ──────────
+
+async def test_data_date_mismatch_rejected(fake_http):
+    """响应顶层 data_date ≠ 目标分区日期 → fail-closed 拒写。
+
+    回归 (2026-11-30 板块资金流错位): aksource 东财源盘中逐日回退取到
+    T-1/T-2 定稿值, 旧值写进当日分区 — 全天 11 批全是前一交易日数据。
+    """
+    cfg = ExtConfig(
+        id="board_flow", label="板块资金流", mode="timeseries",
+        fields=[ExtField("板块名称", "string"), ExtField("净流入", "float")],
+        pull=PullConfig(url="https://example.test/board", response_path="data"),
+        market_level=True,
+    )
+    # 响应声明数据实际属于 2026-11-27, 但目标分区是 2026-11-30
+    fake_http.responses["https://example.test/board"] = {
+        "data": [{"板块名称": "半导体", "净流入": 238.2e8}],
+        "data_date": "2026-11-27",
+    }
+    with pytest.raises(ValueError, match="数据日期"):
+        await fetch_rows_for_date(cfg, date(2026, 11, 30))
+
+
+async def test_data_date_match_accepted(fake_http):
+    """data_date == 目标分区日期 → 正常写入 (盘后定稿场景)。"""
+    cfg = ExtConfig(
+        id="board_flow", label="板块资金流", mode="timeseries",
+        fields=[ExtField("板块名称", "string"), ExtField("净流入", "float")],
+        pull=PullConfig(url="https://example.test/board", response_path="data"),
+        market_level=True,
+    )
+    fake_http.responses["https://example.test/board"] = {
+        "data": [{"板块名称": "半导体", "净流入": 127.5e8}],
+        "data_date": "2026-11-30",
+    }
+    rows = await fetch_rows_for_date(cfg, date(2026, 11, 30))
+    assert rows == [{"板块名称": "半导体", "净流入": 127.5e8}]
+
+
+async def test_data_date_absent_keeps_legacy_behavior(fake_http):
+    """旧版数据源无 data_date 字段 → 跳过校验, 不影响既有表。"""
+    cfg = ExtConfig(
+        id="board_flow", label="板块资金流", mode="timeseries",
+        fields=[ExtField("板块名称", "string"), ExtField("净流入", "float")],
+        pull=PullConfig(url="https://example.test/board", response_path="data"),
+        market_level=True,
+    )
+    fake_http.responses["https://example.test/board"] = {
+        "data": [{"板块名称": "半导体", "净流入": 1.0}],
+    }
+    rows = await fetch_rows_for_date(cfg, date(2026, 11, 30))
+    assert rows and rows[0]["板块名称"] == "半导体"
+
+
 async def test_fetch_rows_requires_symbol_or_code(fake_http):
     fake_http.responses["https://example.test/rank?date=2026-01-05"] = [{"rank": 1}]
     with pytest.raises(ValueError, match="symbol/code"):
