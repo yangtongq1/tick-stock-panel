@@ -59,7 +59,7 @@
   "code_map": {},
   "market_level": true,
   "created_at": "2026-11-20T11:10:18.787017",
-  "updated_at": "2026-12-01T19:43:50.617438",
+  "updated_at": "2026-12-01T20:43:50.848337",
   "pull": {
     "url": "http://127.0.0.1:3021/fund_flow?kind=hangye",
     "method": "GET",
@@ -70,7 +70,7 @@
     "schedule_minutes": 30,
     "schedule_seconds": null,
     "enabled": true,
-    "last_run": "2026-12-01T11:43:50.610440+00:00",
+    "last_run": "2026-12-01T12:43:50.847339+00:00",
     "last_status": "skipped",
     "last_message": "不在拉取时间窗口内",
     "last_rows": null,
