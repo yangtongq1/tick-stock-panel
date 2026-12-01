@@ -40,6 +40,17 @@ Register-ScheduledTask -TaskName 'TSP-backend-keeper' -Action $a2 -Trigger $t2 `
   -Settings $s -Description 'tick-stock-panel backend 3018 守护: 开盘前检查, 掉线即补' -Force | Out-Null
 Write-Host "[setup-keeper] 已注册 TSP-backend-keeper (每天 09:00)" -ForegroundColor Green
 
+# ---- git sync: 16:45 / 17:45 / 19:00 (盘后管道跑完后 commit+push 数据到 GitHub) ----
+$a3 = New-ScheduledTaskAction -Execute 'powershell.exe' `
+  -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$Root\scripts\git-sync.ps1`""
+$t3a = New-ScheduledTaskTrigger -Daily -At '16:45'
+$t3b = New-ScheduledTaskTrigger -Daily -At '17:45'
+$t3c = New-ScheduledTaskTrigger -Daily -At '19:00'
+$s2 = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+Register-ScheduledTask -TaskName 'TSP-git-sync' -Action $a3 -Trigger $t3a,$t3b,$t3c `
+  -Settings $s2 -Description 'tick-stock-panel 数据同步: 盘后管道跑完后 commit+push 到 GitHub (幂等, 失败下次自动补)' -Force | Out-Null
+Write-Host "[setup-keeper] 已注册 TSP-git-sync (每天 16:45 / 17:45 / 19:00)" -ForegroundColor Green
+
 # ---- 立即各跑一次, 把没起的服务拉起来 ----
 Write-Host "[setup-keeper] 立即执行一次自检..." -ForegroundColor Cyan
 Start-ScheduledTask -TaskName 'TSP-aksource-keeper'
