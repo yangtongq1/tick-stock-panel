@@ -210,9 +210,13 @@ def _zt_pool_preset(pool: str, config_id: str, label: str, extra_fields: list[tu
             # 交易时段门控: 东财接口非交易时段返回前一交易日池, append 模式下
             # 会把昨日池混入当日分区 (2026-11-24 事故: 00:25-08:32 共 19 批
             # 每批 146 行 11-23 污染 11-24 分区, 4304 行里 2774 行是垃圾)。
-            # 收盘后留 15:00-15:10 一段拉收盘定版池。
+            # 收盘定版窗口: 15:00 收盘后东财 push2ex 用 date=当日仍返回当日
+            # 最终定稿池 (跨天才会变昨日)。之前 15:10 截止 + 30min 间隔导致
+            # 14:58 后下一批 15:28 被窗口挡掉, 收盘定稿永远拉不到 (2026-12-01
+            # 事故: 涨停池停在 14:58 盘中值)。延到 16:00 让 15:28/15:58 两批
+            # 拉到定稿, 且仍在当日、不会污染。
             time_window_start="09:20",
-            time_window_end="15:10",
+            time_window_end="16:00",
             date_param="date",
             date_format="compact",
             enabled=True,
@@ -264,8 +268,9 @@ def _fund_flow_preset() -> ExtConfig:
             schedule_trading_only=True,
             time_field="__pull_ts__",
             # 同 zt_pool: 快照接口非交易时段返回旧值, 限交易时段 (含收盘定版)。
+            # 收盘定稿窗口延到 16:00 (同涨停池根因: 15:10 截止+30min 间隔跳过定稿批次)。
             time_window_start="09:20",
-            time_window_end="15:10",
+            time_window_end="16:00",
             enabled=True,
         ),
     )
@@ -301,9 +306,12 @@ def _fund_flow_board_preset() -> ExtConfig:
             schedule_minutes=30,
             schedule_trading_only=True,
             time_field="__pull_ts__",
-            # 同 zt_pool: 快照接口非交易时段返回旧值, 限交易时段 (含收盘定版)。
+            # 东财 RPT_INDUSTRY_FUNDFLOW 是盘后定稿报表: 盘中查当日返回空→回退历史日
+            # (被 data_date 契约拒写), 15:30 后才出当日定稿。之前 15:10 截止导致
+            # 当日定稿永远拉不到, 落盘的一直是新浪盘中快照。窗口延到 16:30 覆盖
+            # 东财 15:30 定稿 + 一次 30min 间隔批次 (15:58)。
             time_window_start="09:20",
-            time_window_end="15:10",
+            time_window_end="16:30",
             enabled=True,
         ),
     )

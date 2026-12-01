@@ -36,31 +36,38 @@ try {
 }
 Write-Ok "后端在线"
 
-# --- 2. 探测本地数据最新日期 ---
+# --- 2. 探测本地数据缺口 (不只最新日期, 中间缺的工作日也要补) ---
 $dailyDir = Join-Path $DataDir "kline_daily"
-$latest = $null
+$dates = @()
 if (Test-Path $dailyDir) {
     $dates = Get-ChildItem $dailyDir -Directory -Filter "date=*" |
              ForEach-Object { $_.Name -replace '^date=', '' } |
-             Sort-Object -Descending
-    if ($dates) { $latest = $dates[0] }
+             Sort-Object
 }
-if (-not $latest) {
+if (-not $dates) {
     Write-Warn2 "本地 kline_daily 为空 — 无种子数据, 建议先跑 quick-start 或手动 git pull"
     exit 1
 }
-Write-Ok "本地日K最新日期: $latest"
+$latest = $dates[-1]
+Write-Ok "本地日K范围: $($dates[0]) ~ $latest (共 $($dates.Count) 个分区)"
 
-# --- 3. 计算补数起点 (跳过周末, 简单 +1 天起拉, 管道会自然处理非交易日) ---
-$start = [datetime]::ParseExact($latest, "yyyy-MM-dd", $null).AddDays(1)
+# --- 3. 扫描缺口: 从最早分区到今天, 找缺失工作日 (排除周末; 节假日由管道自然跳过) ---
 $today = [datetime]::Today
-if ($start -gt $today) {
-    Write-Ok "数据已是最新 ($latest), 无需补数"
+$missing = @()
+$d = [datetime]::ParseExact($dates[0], "yyyy-MM-dd", $null)
+while ($d -le $today) {
+    if ($d.DayOfWeek -ne [DayOfWeek]::Saturday -and $d.DayOfWeek -ne [DayOfWeek]::Sunday) {
+        $ds = $d.ToString("yyyy-MM-dd")
+        if ($ds -notin $dates) { $missing += $ds }
+    }
+    $d = $d.AddDays(1)
+}
+if (-not $missing) {
+    Write-Ok "数据无缺口 (最新 $latest), 无需补数"
     exit 0
 }
-$startDate = $start.ToString("yyyy-MM-dd")
-$gapDays = ($today - $start).Days
-Write-Step "补数范围: $startDate ~ $($today.ToString('yyyy-MM-dd')) (跨度 $gapDays 天)"
+$startDate = $missing[0]
+Write-Step "发现 $($missing.Count) 个缺失工作日, 从最早缺口 $startDate 补到今天"
 
 # --- 4. 触发 repair_daily job ---
 Write-Step "触发补数任务 (POST /api/kline/repair_daily) ..."
