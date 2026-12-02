@@ -1,18 +1,19 @@
-# Phase 0 单 service:FastAPI 启动后既跑 API 又托管前端 dist。
-# 见 ADR-17 / §8.1。
+# 双服务部署：backend(3018) + aksource(3021)。
+# 两者都用 host 网络共享宿主端口，backend 通过 127.0.0.1:3021 访问 aksource
+# （与 systemd 裸跑一致，代码零改动）。mem_limit 为 cgroup 内存硬限（host 网络下
+# 依然生效），防盘后管道/因子排名峰值内存触发 kernel OOM 拖垮宿主机。
+
 services:
-  app:
+  backend:
     build:
       context: .
       dockerfile: Dockerfile
       args:
         BACKEND_EXTRAS: ${BACKEND_EXTRAS:-}
         CODEX_CLI_VERSION: ${CODEX_CLI_VERSION:-0.144.3}
-    container_name: TickFlow_Stock_Panel
-    ports:
-      - "${HOST:-0.0.0.0}:${PORT:-3018}:3018"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    image: ghcr.io/yangtongq1/tick-stock-panel:latest
+    container_name: tsp-backend
+    network_mode: host
     env_file:
       - .env
     environment:
@@ -43,4 +44,31 @@ services:
       timeout: 10s
       retries: 3
       start_period: 90s
+    restart: unless-stopped
+
+  aksource:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BACKEND_EXTRAS: ${BACKEND_EXTRAS:-}
+        CODEX_CLI_VERSION: ${CODEX_CLI_VERSION:-0.144.3}
+    image: ghcr.io/yangtongq1/tick-stock-panel:latest
+    container_name: tsp-aksource
+    network_mode: host
+    command: ["uv", "run", "python", "aksource/server.py"]
+    environment:
+      # 仅监听本机 loopback（backend 通过 host 网络的 127.0.0.1:3021 访问）。
+      - AKSOURCE_HOST=127.0.0.1
+      - AKSOURCE_PORT=3021
+      - TZ=Asia/Shanghai
+    # aksource 是轻量数据源（实测约 250MB），512m 足够。
+    mem_limit: 512m
+    memswap_limit: 1g
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3021/realtime', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     restart: unless-stopped
