@@ -76,30 +76,35 @@ $user = ($credOut | Where-Object { $_ -like "username=*" } | Select-Object -Firs
 $pass = ($credOut | Where-Object { $_ -like "password=*" } | Select-Object -First 1) -replace "password=", ""
 
 $Proxy = Resolve-Proxy
-if ($Proxy) { Write-Log "proxy detected: $Proxy" } else { Write-Log "no proxy detected, fallback to ghfast mirror" }
+if ($Proxy) { Write-Log "proxy detected: $Proxy" } else { Write-Log "no proxy detected" }
 
 $ok = $false
-for ($i = 1; $i -le 6; $i++) {
-    if ($Proxy -and $user -and $pass) {
-        # Direct github.com via proxy (bypass ghfast which drops large uploads)
-        git config --global --unset url."https://ghfast.top/https://github.com/".insteadOf 2>$null
-        $env:HTTPS_PROXY = $Proxy
-        $env:HTTP_PROXY = $Proxy
-        $env:NO_PROXY = ""
-        $pushUrl = "https://${user}:${pass}@github.com/yangtongq1/tick-stock-panel.git"
+
+# Channel 1: ghfast direct (reliable for small pushes)
+for ($i = 1; $i -le 3; $i++) {
+    $env:NO_PROXY = "ghfast.top,github.com"
+    Remove-Item Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+    Remove-Item Env:HTTP_PROXY -ErrorAction SilentlyContinue
+    Remove-Item Env:https_proxy -ErrorAction SilentlyContinue
+    Remove-Item Env:http_proxy -ErrorAction SilentlyContinue
+    git push origin main 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Log "push OK via ghfast (attempt $i)"; $ok = $true; break }
+    Start-Sleep -Seconds 3
+}
+
+# Channel 2: github.com direct via proxy + credential (fallback for large pushes)
+if (-not $ok -and $Proxy -and $user -and $pass) {
+    git config --global --unset url."https://ghfast.top/https://github.com/".insteadOf 2>$null
+    $env:HTTPS_PROXY = $Proxy
+    $env:HTTP_PROXY = $Proxy
+    $env:NO_PROXY = ""
+    $pushUrl = "https://${user}:${pass}@github.com/yangtongq1/tick-stock-panel.git"
+    for ($i = 1; $i -le 3; $i++) {
         git push $pushUrl main 2>$null | Out-Null
-        git config --global url."https://ghfast.top/https://github.com/".insteadOf "https://github.com/" 2>$null
-    } else {
-        # No proxy or no credential: fallback to ghfast mirror (small pushes only)
-        $env:NO_PROXY = ""
-        git push origin main 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Log "push OK via proxy (attempt $i)"; $ok = $true; break }
+        Start-Sleep -Seconds 3
     }
-    if ($LASTEXITCODE -eq 0) {
-        Write-Log "push OK (attempt $i)"
-        $ok = $true
-        break
-    }
-    Start-Sleep -Seconds 5
+    git config --global url."https://ghfast.top/https://github.com/".insteadOf "https://github.com/" 2>$null
 }
 
 if ($ok) {
