@@ -64,6 +64,8 @@ def performance(days: int = 120, long_pct: float = 0.10, preset: str | None = No
     panel = _add_beta_60d(panel)
     panel = _compute_scores(panel, weights, by_date=True)
 
+    panel = panel.select(["symbol", "date", "composite_score", "next_ret"])
+
     panel = panel.with_columns(
         [
             pl.col("composite_score").rank(method="ordinal", descending=True).over("date").alias("_rank"),

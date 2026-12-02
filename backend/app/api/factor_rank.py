@@ -321,6 +321,10 @@ def factor_performance(
     panel = _add_beta_60d(panel)
     panel = _compute_scores(panel, weights, by_date=True)
 
+    # 原始因子列在 z-score 之后不再需要，只留排名/聚合所需列（纯裁剪，结果逐位不变，
+    # 降 group_by 聚合阶段的中间副本内存）。
+    panel = panel.select(["symbol", "date", "composite_score", "next_ret"])
+
     # 每日截面排名, 标记 top(做多) / bottom(做空)
     panel = panel.with_columns(
         [
