@@ -308,6 +308,72 @@ def get_financial_df(data_dir: Path, table: str) -> pl.DataFrame:
         return pl.DataFrame()
 
 
+def _fill_net_income_yoy(data_dir: Path) -> int:
+    """用 income 表归母净利润补算净利同比, 填补 metrics 中新浪缺失的净利润增长率。
+
+    新浪指标页对去年亏损(负基数)的股票不报「净利润增长率(%)」, 导致约 20%
+    的 net_income_yoy 缺失。这里按
+        (当期归母净利 - 去年同期归母净利) / |去年同期归母净利| * 100
+    补算: 扩亏为负、减亏为正、扭亏为大正; 去年同期为 0 时保持 null。
+    只填充 metrics 中 net_income_yoy 为 null 的行, 幂等 (多次运行无副作用)。
+    """
+    income = get_financial_df(data_dir, "income")
+    metrics = get_financial_df(data_dir, "metrics")
+    if income.is_empty() or metrics.is_empty():
+        return 0
+    col = "net_income_attributable"
+    if col not in income.columns or "net_income_yoy" not in metrics.columns:
+        return 0
+
+    # 当前期归母净利 + 去年同期 period_end (年份 -1, 保留月日)
+    cur = (
+        income.select(["symbol", "period_end", pl.col(col).alias("cur_ni")])
+        .filter(pl.col("cur_ni").is_not_null())
+        .with_columns(
+            (
+                (pl.col("period_end").cast(pl.Utf8).str.slice(0, 4).cast(pl.Int64) - 1).cast(pl.Utf8)
+                + pl.col("period_end").cast(pl.Utf8).str.slice(4)
+            ).alias("prev_period")
+        )
+    )
+    prev = (
+        income.select(["symbol", pl.col("period_end").alias("prev_period"), pl.col(col).alias("prev_ni")])
+        .filter(pl.col("prev_ni").is_not_null())
+    )
+
+    yoy = (
+        cur.join(prev, on=["symbol", "prev_period"], how="left")
+        .filter(pl.col("prev_ni").is_not_null() & (pl.col("prev_ni") != 0))
+        .with_columns(
+            ((pl.col("cur_ni") - pl.col("prev_ni")) / pl.col("prev_ni").abs() * 100).alias("computed_yoy")
+        )
+        .select(["symbol", "period_end", "computed_yoy"])
+    )
+
+    # 只补 metrics 中 net_income_yoy 为 null 的 (symbol, period_end)
+    fill = (
+        metrics.filter(pl.col("net_income_yoy").is_null())
+        .select(["symbol", "period_end"])
+        .join(yoy, on=["symbol", "period_end"], how="inner")
+    )
+    if fill.is_empty():
+        return 0
+
+    filled = (
+        metrics.join(fill, on=["symbol", "period_end"], how="left")
+        .with_columns(
+            pl.when(pl.col("net_income_yoy").is_null())
+            .then(pl.col("computed_yoy"))
+            .otherwise(pl.col("net_income_yoy"))
+            .alias("net_income_yoy")
+        )
+        .drop("computed_yoy")
+    )
+    _write_table("metrics", filled, data_dir)
+    logger.info("net_income_yoy 补算: 填补 %d 个缺失 (来源: income 表归母净利同比)", len(fill))
+    return len(fill)
+
+
 # ================================================================
 # 调度器
 # ================================================================
@@ -410,17 +476,23 @@ class FinancialScheduler:
         logger.info("FinancialScheduler stopped")
 
     async def _run_loop(self) -> None:
-        """每周执行一次 metrics 同步 (走 run_now 防并发链, 与手动同步互斥)。"""
+        """每天执行一次 metrics + income 同步 (走 run_now 防并发链, 与手动同步互斥)。
+
+        增量补录: 每次只补 missing_symbols (未覆盖标的) + 更新已有标的的最新一期。
+        若某次同步中断/失败, 缺失标的会保留, 下一天的自动轮次继续补, 不会永久缺失。
+        income 先同步, metrics 的收尾会用它补算 net_income_yoy (亏损股新浪不报增速)。
+        """
         try:
             while self._running:
-                # 首次启动等 60s, 之后每 7 天执行一次
+                # 首次启动等 60s, 之后每天执行一次
                 await asyncio.sleep(60)
                 if not self._running:
                     break
 
-                # 每周: 只同步 metrics; run_now 持 _is_syncing 防重入,
+                # 每天: 同步 income + metrics; run_now 持 _is_syncing 防重入,
                 # 手动同步进行中会自动跳过本轮 (返回 {} 只记日志)
                 try:
+                    await asyncio.to_thread(self.run_now, "income")
                     rows = await asyncio.to_thread(self.run_now, "metrics")
                     if rows:
                         logger.info(
@@ -431,8 +503,8 @@ class FinancialScheduler:
                 except Exception as e:
                     logger.warning("FinancialScheduler: metrics sync failed: %s", e)
 
-                # 等待下一次 (7天)
-                for _ in range(7 * 24 * 60):  # 每分钟检查一次 _running
+                # 等待下一次 (1天)
+                for _ in range(24 * 60):  # 每分钟检查一次 _running
                     if not self._running:
                         break
                     await asyncio.sleep(60)
@@ -458,6 +530,7 @@ class FinancialScheduler:
                 return {}
             rows = fn(self._data_dir, self._capset)
             self._record_sync(table)
+            self._finish(table)
             return {table: rows}
         # 全部同步
         symbols = _get_symbols(self._data_dir)
@@ -467,8 +540,16 @@ class FinancialScheduler:
                 t, symbols, self._data_dir, self._capset
             )
             self._record_sync(t)
-        _refresh_financials_views(self._data_dir)
+        self._finish(None)
         return result
+
+    def _finish(self, table: str | None) -> None:
+        """同步收尾: 刷新 DuckDB 视图 + 补算净利同比(幂等)。"""
+        _refresh_financials_views(self._data_dir)
+        try:
+            _fill_net_income_yoy(self._data_dir)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("net_income_yoy 补算失败: %s", e)
 
     def run_now(self, table: str | None = None) -> dict[str, int]:
         """同步执行一次同步(阻塞调用线程)。

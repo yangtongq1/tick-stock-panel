@@ -18,6 +18,7 @@ export const CORE_NAVIGATION: NavigationEntry[] = [
   { id: '/watchlist', label: '自选', icon: IconWatchlist },
   { id: '/screener', label: '策略', icon: IconStrategy },
   { id: '/factors', label: '因子', icon: IconFactors },
+  { id: '/factor-rank', label: '投研排名', icon: IconStrategy },
   { id: '/backtest', label: '回测', icon: IconBacktest },
   { id: '/regime', label: '市场环境', icon: IconRegime },
   { id: '/indices', label: '指数', icon: IconIndices },

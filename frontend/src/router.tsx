@@ -17,6 +17,7 @@ const Watchlist = lazy(() => import('./pages/Watchlist').then(m => ({ default: m
 const Screener = lazy(() => import('./pages/Screener').then(m => ({ default: m.Screener })))
 const Backtest = lazy(() => import('./pages/Backtest').then(m => ({ default: m.Backtest })))
 const Factors = lazy(() => import('./pages/Factors').then(m => ({ default: m.Factors })))
+const FactorRank = lazy(() => import('./pages/FactorRank').then(m => ({ default: m.FactorRank })))
 const Data = lazy(() => import('./pages/Data').then(m => ({ default: m.Data })))
 const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })))
 const AnalysisDetail = lazy(() => import('./pages/AnalysisDetail').then(m => ({ default: m.AnalysisDetail })))
@@ -40,6 +41,7 @@ const CORE_ROUTE_PATHS = new Set([
   '/screener',
   '/backtest',
   '/factors',
+  '/factor-rank',
   '/mining',
   '/data',
   '/indices',
@@ -136,6 +138,7 @@ export const router = createBrowserRouter([
       { path: 'screener', element: <Screener /> },
       { path: 'backtest', element: <Backtest /> },
       { path: 'factors', element: <Factors /> },
+      { path: 'factor-rank', element: <FactorRank /> },
       { path: 'mining', element: <MiningRedirect /> },
       { path: 'data', element: <Data /> },
       { path: 'indices', element: <Indices /> },

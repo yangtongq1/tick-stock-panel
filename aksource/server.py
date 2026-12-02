@@ -851,14 +851,14 @@ def financial_sheet_rows(sym: str, sheet: str, rows_map: dict[str, str]) -> list
 
 
 def _fin_scope_filter(symbols: list[str]) -> list[str]:
-    """财务同步范围过滤: 除北交所/科创板(688)/创业板(30*)/ST。
+    """财务同步范围过滤: 除北交所/ST（转债不在股票池）。
 
-    用户约定 (2026-11-17): 财务与除权因子全量同步限定主板标的,
-    约 3239 只。ST 用全市场快照名称判断 (90s 刷新, 覆盖足够新)。
+    用户约定 (2026-12-02): 沪深全量财报 (含创业板 30 / 科创板 688),
+    仅剔除北交所与 ST。ST 用全市场快照名称判断 (90s 刷新, 覆盖足够新)。
     """
     out = []
     for s in symbols:
-        if s.endswith(".BJ") or s.startswith("688") or s.startswith("30"):
+        if s.endswith(".BJ"):
             continue
         out.append(s)
     # ST 过滤: 名称含 ST (快照 by_symbol 里有 name)

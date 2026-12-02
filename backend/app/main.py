@@ -22,6 +22,7 @@ from app.api import (
     events,
     ext_data,
     ext_pages,
+    factor_rank,
     factors,
     financials,
     guardian,
@@ -739,6 +740,7 @@ app.include_router(watchlist.router)
 app.include_router(screener.router)
 app.include_router(backtest.router)
 app.include_router(factors.router)
+app.include_router(factor_rank.router)
 app.include_router(definitions.router)
 app.include_router(mining.router)
 app.include_router(guardian.router)

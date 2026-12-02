@@ -357,6 +357,46 @@ export interface WatchlistEntry {
   group_ids?: string[]
 }
 
+/** 多因子量化投研排名行 */
+export interface FactorRankRow {
+  rank: number
+  symbol: string
+  name: string | null
+  composite_score: number | null
+  industry: string | null
+  change_pct: number | null
+  turnover_rate: number | null
+  momentum_20d: number | null
+  roe_latest: number | null
+  revenue_yoy_latest: number | null
+  net_income_yoy_latest: number | null
+  has_financial: boolean | null
+  _score_动量: number | null
+  _score_质量: number | null
+  _score_成长: number | null
+  _score_价值: number | null
+  _score_规模: number | null
+  _score_低波动: number | null
+  _score_流动性: number | null
+  _score_技术: number | null
+}
+
+export interface FactorRankPerformance {
+  nav: { date: string; value: number }[]
+  benchmark: { date: string; value: number }[]
+  metrics: {
+    alpha_annual: number
+    beta: number
+    sharpe: number
+    annual_return: number
+    total_return: number
+    max_drawdown: number
+    days: number
+  }
+  weights: Record<string, number>
+  preset: string
+}
+
 export type WatchlistGroupColor =
   | 'sky'
   | 'blue'
@@ -3526,6 +3566,21 @@ export const api = {
     request<{ status: string; job_id: string }>('/api/kline/rebuild_enriched', {
       method: 'POST',
     }),
+
+  factorRank: (industry?: string, limit = 100, preset?: string) =>
+    request<{ data_date: string; count: number; rows: FactorRankRow[]; weights: Record<string, number>; preset: string }>(
+      `/api/factor-rank/rank?limit=${limit}${industry ? `&industry=${encodeURIComponent(industry)}` : ''}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
+      { timeoutMs: 180000 },
+    ),
+  factorRankIndustries: () =>
+    request<{ industries: string[] }>('/api/factor-rank/industries'),
+  factorRankPresets: () =>
+    request<{ presets: Record<string, Record<string, number>>; default: string; styles: string[] }>('/api/factor-rank/presets'),
+  factorRankPerformance: (days = 120, longPct = 0.1, preset?: string) =>
+    request<FactorRankPerformance>(
+      `/api/factor-rank/performance?days=${days}&long_pct=${longPct}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
+      { timeoutMs: 180000 },
+    ),
 
   watchlistList: () => request<{ symbols: WatchlistEntry[] }>('/api/watchlist'),
   watchlistAdd: (symbol: string, note = '', groupId?: string | null) =>
