@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/factor-rank", tags=["factor-rank"])
 
 # 8 风格因子（参考 Barra CNE5：动量/质量/成长/价值/规模/低波动/流动性/技术）
 STYLE_FACTORS: list[tuple[str, list[str]]] = [
-    ("动量", ["momentum_20d", "momentum_60d", "momentum_120d", "rsi_14"]),
+    ("动量", ["change_pct", "momentum_20d", "momentum_60d", "momentum_120d", "rsi_14"]),
     ("质量", ["roe_latest", "gross_margin_latest", "net_margin_latest", "debt_ratio_latest"]),
     ("成长", ["revenue_yoy_latest", "net_income_yoy_latest"]),
     ("价值", ["pb_latest", "ep_latest"]),
