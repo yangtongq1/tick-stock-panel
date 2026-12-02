@@ -31,4 +31,16 @@ services:
       # 复用主机 Codex 登录态；后端只读后复制到单次请求的临时 CODEX_HOME。
       # Windows PowerShell/CMD 下 HOME 常未设置, 可通过 .env 里 CODEX_HOME_HOST 覆盖。
       - ${CODEX_HOME_HOST:-${HOME}/.codex}:/root/.codex:ro
+    # 内存保护（4GB 宿主）：容器物理内存硬限 2g，超限走 swap（最多再 2g），
+    # 避免盘后管道/因子排名峰值内存触发 kernel OOM killer 直接杀容器。
+    # 若宿主内存不同，按「mem_limit ≈ 宿主内存/2」调整。
+    mem_limit: 2g
+    memswap_limit: 4g
+    # 健康检查：后端 3018 无响应则标 unhealthy（配合 restart 自愈）
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3018/api/capabilities', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     restart: unless-stopped

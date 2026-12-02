@@ -80,7 +80,7 @@ def _add_beta_60d(panel: pl.DataFrame) -> pl.DataFrame:
     denom = pl.col("_rm_m2") - pl.col("_rm_m") * pl.col("_rm_m")
     return panel.with_columns(
         ((pl.col("_rm_im") - pl.col("_rm_i") * pl.col("_rm_m")) / denom).alias("beta_60d")
-    )
+    ).drop(["_ret", "_mkt", "_rm_i", "_rm_m", "_rm_im", "_rm_m2"])
 
 
 def _resolve_weights(preset: str | None) -> dict[str, float]:
@@ -160,6 +160,7 @@ def _compute_scores(
     if DYNAMIC_FACTORS:
         df = df.with_columns((pl.col("roe_latest") / pl.col("pb_latest")).alias("ep_latest"))
 
+    z_cols: list[str] = []
     for _, factors in STYLE_FACTORS:
         for f in factors:
             z = f"_z_{f}"
@@ -170,6 +171,7 @@ def _compute_scores(
             df = df.with_columns(expr.alias(z))
             if f in REVERSE_FACTORS:
                 df = df.with_columns((-pl.col(z)).alias(z))
+            z_cols.append(z)
 
     for style, factors in STYLE_FACTORS:
         scol = f"_score_{style}"
@@ -179,7 +181,7 @@ def _compute_scores(
     composite = pl.lit(0.0)
     for style, _ in STYLE_FACTORS:
         composite = composite + pl.col(f"_score_{style}") * weights.get(style, 0.0)
-    return df.with_columns(composite.alias("composite_score"))
+    return df.with_columns(composite.alias("composite_score")).drop(z_cols)
 
 
 def _build_cross_section(request: Request, preset: str | None = None) -> tuple[pl.DataFrame, str]:
