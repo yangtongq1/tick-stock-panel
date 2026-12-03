@@ -507,6 +507,25 @@ def realtime(symbol: str = "") -> dict:
 # 买五档: 9-18 (价量交替) 卖五档: 19-28
 
 
+def _qt_ts_ms(ts: str) -> int | None:
+    """腾讯行情时间 YYYYMMDDHHMMSS → epoch ms (北京时间口径, 对齐 TSP final_boundary_ms)。
+
+    收盘定版依赖该字段: 快照 max(timestamp) 须达 15:00 边界才落盘, 缺失会导致
+    定版永远确认不了 (quote_ts=None), 当日分区只能靠盘后管道校正。
+    """
+    if not ts:
+        return None
+    try:
+        s = str(ts).strip()
+        if len(s) < 14:
+            return None
+        dt = datetime.strptime(s[:14], "%Y%m%d%H%M%S")
+        # 北京时间 naive → UTC epoch 毫秒 (减 8h), 不依赖服务器本地时区
+        return int((dt - datetime(1970, 1, 1)).total_seconds() * 1000) - 8 * 3600 * 1000
+    except (ValueError, TypeError):
+        return None
+
+
 def parse_qt(sym: str, text: str) -> dict | None:
     try:
         m = re.search(r'"([^"]+)"', text)
@@ -530,6 +549,7 @@ def parse_qt(sym: str, text: str) -> dict | None:
             "volume": f(36) * 100, "amount": f(37) * 10000,
             "change_pct": f(32) / 100, "change_amount": chg,
             "amplitude": f(41) / 100, "turnover_rate": f(38) / 100,
+            "timestamp": _qt_ts_ms(p[30]),
         }
     except Exception:  # noqa: BLE001
         return None

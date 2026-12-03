@@ -57,6 +57,7 @@ datasets:
       change_amount: change_amount
       amplitude: amplitude
       turnover_rate: turnover_rate
+      timestamp: timestamp
   minute:
     url: http://127.0.0.1:3021/minute
     method: POST
