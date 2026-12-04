@@ -10,11 +10,17 @@ supervisor / Docker restart / dev 脚本拉起, 把恢复时间从"人工发现"
 
 误伤防护: 探测本身是毫秒级微型 collect + 1s 写锁试探, 阈值要求连续失败
 (默认 2 次 × 15s 超时), 高负载下"慢而未死"不会触发。
+
+2026-12-04 修复: 探测从 asyncio task 改为独立线程。原实现 _loop 是 event loop
+里的 asyncio task, 探测超时依赖 asyncio.wait_for 的 loop.call_later; 当 event
+loop 本身被阻塞/死锁时(某 async 代码同步调用 collect, 或事件循环被长期占用),
+call_later 不再触发, 看门狗随之失效 —— 进程僵死却无人拉起(12-04 事故: 日志
+停在 09:31:22, backend 0 CPU 挂起 4 小时, watchdog 未自杀)。改为独立线程后,
+探测与超时完全脱离 event loop, 即使 event loop 卡死, 看门狗仍能按
+probe_timeout_s 判定死锁并主动退出。
 """
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import logging
 import os
 import threading
@@ -42,7 +48,11 @@ def default_probe(write_lock: threading.Lock | None = None) -> None:
 
 
 class HealthWatchdog:
-    """周期探测; 连续 failure_threshold 次失败后调用 exit_cb(退出码)。"""
+    """周期探测; 连续 failure_threshold 次失败后调用 exit_cb(退出码)。
+
+    探测在独立 daemon 线程执行, 主循环用 join(timeout) 判超时 —— 不依赖
+    event loop, event loop 卡死时看门狗仍能工作。
+    """
 
     def __init__(
         self,
@@ -63,27 +73,34 @@ class HealthWatchdog:
             settings.watchdog_failure_threshold if failure_threshold is None else failure_threshold
         )
         self._consecutive_failures = 0
-        self._task: asyncio.Task | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
 
-    async def _loop(self) -> None:
-        while True:
+    def _probe_once(self) -> bool:
+        """在独立 daemon 线程执行探测, join(timeout) 判断是否超时悬死。
+
+        返回 True = 探测在 probe_timeout_s 内完成; False = 探测悬死(死锁)。
+        """
+        t = threading.Thread(target=self._probe, daemon=True, name="watchdog-probe")
+        t.start()
+        t.join(timeout=self._probe_timeout_s)
+        return not t.is_alive()
+
+    def _thread_loop(self) -> None:
+        while not self._stop.is_set():
             try:
-                await asyncio.wait_for(
-                    asyncio.to_thread(self._probe), timeout=self._probe_timeout_s
-                )
+                ok = self._probe_once()
+            except BaseException as exc:  # noqa: BLE001
+                ok = False
+                logger.error("watchdog probe raised: %r", exc)
+            if ok:
                 self._consecutive_failures = 0
-            except asyncio.CancelledError:
-                # 取消必须穿透: stop() 靠 task.cancel() 结束本循环, 若被下面的
-                # BaseException 分支吞掉, 取消会被误计为一次"探测失败"且循环
-                # 继续运行 — stop() 的 await self._task 永久等待 (关闭死锁)。
-                raise
-            except BaseException as exc:  # 探测任何异常都算失败 (含 to_thread 超时)
+            else:
                 self._consecutive_failures += 1
                 logger.error(
-                    "watchdog probe failed (%d/%d): %r",
+                    "watchdog probe failed (%d/%d): probe timed out",
                     self._consecutive_failures,
                     self._failure_threshold,
-                    exc,
                 )
                 if self._consecutive_failures >= self._failure_threshold:
                     logger.critical(
@@ -93,18 +110,20 @@ class HealthWatchdog:
                     )
                     self._exit_cb(70)
                     return
-            await asyncio.sleep(self._interval_s)
+            self._stop.wait(self._interval_s)
 
     def start(self) -> None:
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._loop(), name="health-watchdog")
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(
+                target=self._thread_loop, daemon=True, name="health-watchdog"
+            )
+            self._thread.start()
 
     async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
 
 
 def start_watchdog(app_state, repo) -> HealthWatchdog | None:
