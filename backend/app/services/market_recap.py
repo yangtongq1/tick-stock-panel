@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import date
@@ -303,8 +304,8 @@ async def recap_market_stream(
         focus: 用户追加的复盘关注点。
         news: 预检索的新闻列表(P1 不传,留 None 走降级说明;P3 由 news_search 注入)。
     """
-    # 1. 装配市场总览
-    overview = build_market_overview(repo, quote_service, depth_service, as_of)
+    # 1. 装配市场总览（挪出事件循环：内部有 collect，避免同步阻塞）
+    overview = await asyncio.to_thread(build_market_overview, repo, quote_service, depth_service, as_of)
     as_of_str = overview.get("as_of")
 
     if not as_of_str:

@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -329,8 +330,8 @@ async def analyze_stock_stream(
       {"type":"error","message":"..."}
       {"type":"done"}
     """
-    # 1. 加载 K 线
-    df = _load_kline(repo, symbol)
+    # 1. 加载 K 线（挪出事件循环：内部有 collect）
+    df = await asyncio.to_thread(_load_kline, repo, symbol)
     if df.is_empty():
         yield json.dumps({
             "type": "error",
@@ -344,7 +345,7 @@ async def analyze_stock_stream(
 
     # 3. 财务(辅助)。ETF/指数无公司报表, 跳过扫描, 由提示词走对应常态文案。
     asset_type = repo.resolve_asset_type(symbol)
-    fins = {} if asset_type in {"etf", "index"} else _load_financials(data_dir, symbol)
+    fins = {} if asset_type in {"etf", "index"} else await asyncio.to_thread(_load_financials, data_dir, symbol)
 
     # 4. meta
     yield json.dumps({

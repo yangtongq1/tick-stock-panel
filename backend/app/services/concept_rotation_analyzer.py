@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -335,8 +336,8 @@ async def analyze_rotation_stream(
     dim = _dim_label(kind)
     page = "行业分析" if kind == "industry" else "概念分析"
 
-    # 1. 取轮动矩阵
-    rotation = build_rps_rotation(repo, days, kind, level)
+    # 1. 取轮动矩阵（挪出事件循环：内部有 collect）
+    rotation = await asyncio.to_thread(build_rps_rotation, repo, days, kind, level)
     dates = rotation.get("dates") or []
     columns = rotation.get("columns") or {}
 
@@ -350,9 +351,9 @@ async def analyze_rotation_stream(
     # 2. 预计算轮动信号
     signals = _compute_rotation_signals(dates, columns)
 
-    # 3. 大盘背景 (失败不阻断, 降级为空)
+    # 3. 大盘背景 (失败不阻断, 降级为空) — 挪出事件循环避免同步 collect 阻塞
     try:
-        overview = build_market_overview(repo, quote_service, depth_service)
+        overview = await asyncio.to_thread(build_market_overview, repo, quote_service, depth_service)
     except Exception as e:  # noqa: BLE001
         logger.warning("rotation analyze: 大盘背景获取失败, 降级为空: %s", e)
         overview = {}
