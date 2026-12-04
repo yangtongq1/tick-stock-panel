@@ -1,11 +1,11 @@
 {
-  "updated_at": "2026-11-19T19:16:56.656164+08:00",
+  "updated_at": "2026-12-04T17:23:54.411400+08:00",
   "positions": {
     "601766.SH": {
       "asset_type": "stock",
       "qty": 15000,
       "avg_cost": 6.735083,
-      "available_qty": 0,
+      "available_qty": 15000,
       "lots": [
         {
           "date": "2026-11-19",
@@ -15,21 +15,16 @@
     },
     "601988.SH": {
       "asset_type": "stock",
-      "qty": 13600,
-      "avg_cost": 7.355538,
+      "qty": 0,
+      "avg_cost": 0.0,
       "available_qty": 0,
-      "lots": [
-        {
-          "date": "2026-11-19",
-          "qty": 13600
-        }
-      ]
+      "lots": []
     },
     "600132.SH": {
       "asset_type": "stock",
       "qty": 2500,
       "avg_cost": 39.92988,
-      "available_qty": 0,
+      "available_qty": 2500,
       "lots": [
         {
           "date": "2026-11-19",
@@ -41,7 +36,7 @@
       "asset_type": "stock",
       "qty": 22600,
       "avg_cost": 4.033008,
-      "available_qty": 0,
+      "available_qty": 22600,
       "lots": [
         {
           "date": "2026-11-19",
@@ -53,7 +48,7 @@
       "asset_type": "stock",
       "qty": 900,
       "avg_cost": 107.430556,
-      "available_qty": 0,
+      "available_qty": 900,
       "lots": [
         {
           "date": "2026-11-19",
@@ -65,7 +60,7 @@
       "asset_type": "stock",
       "qty": 2500,
       "avg_cost": 39.879868,
-      "available_qty": 0,
+      "available_qty": 2500,
       "lots": [
         {
           "date": "2026-11-19",
@@ -77,7 +72,7 @@
       "asset_type": "stock",
       "qty": 4200,
       "avg_cost": 23.887871,
-      "available_qty": 0,
+      "available_qty": 4200,
       "lots": [
         {
           "date": "2026-11-19",
@@ -89,7 +84,7 @@
       "asset_type": "stock",
       "qty": 10000,
       "avg_cost": 10.007501,
-      "available_qty": 0,
+      "available_qty": 10000,
       "lots": [
         {
           "date": "2026-11-19",
@@ -101,7 +96,7 @@
       "asset_type": "stock",
       "qty": 12000,
       "avg_cost": 8.136133,
-      "available_qty": 0,
+      "available_qty": 12000,
       "lots": [
         {
           "date": "2026-11-19",
@@ -113,7 +108,7 @@
       "asset_type": "stock",
       "qty": 8500,
       "avg_cost": 11.138384,
-      "available_qty": 0,
+      "available_qty": 8500,
       "lots": [
         {
           "date": "2026-11-19",

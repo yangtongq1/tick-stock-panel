@@ -226,7 +226,7 @@ def _build_cross_section(request: Request, preset: str | None = None) -> tuple[p
 def factor_rank(
     request: Request,
     industry: str | None = Query(default=None, description="行业过滤（同花顺行业名）"),
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=6000),
     preset: str | None = Query(default=None, description="权重方案（见 /presets）"),
 ):
     weights = _resolve_weights(preset)
