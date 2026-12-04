@@ -27,6 +27,17 @@ STYLE_FACTORS: list[tuple[str, list[str]]] = [
     ("技术", ["rsi_6", "rsi_24", "kdj_k", "kdj_d"]),
 ]
 
+# 舆情风格因子：数据来自 ext_data 快照表（人气榜 + 研报评级），不在因子面板里，
+# 由 _load_sentiment 单独加载。仅当日截面有数据（历史回测 by_date=True 时全 0）。
+# 子因子 (ext 列名, 是否反向)：反向 = 数值越小越优。
+SENTIMENT_STYLE = "舆情"
+SENTIMENT_FACTORS: list[tuple[str, bool]] = [
+    ("hot_rank", True),              # 人气排名 (1=最热) → 越小越热, 反向
+    ("hot_rank_change_hist", False), # 较长周期排名变化, 正=关注度上升
+    ("report_rating_value", False),  # 评级值 买入3>增持2>中性0, 越大越看好
+    ("report_predict_eps", False),   # 下一财年机构预测 EPS, 越大越好
+]
+
 # 动态合成因子（z-score 前由基础因子算出）：盈利收益率 EP = ROE / PB
 DYNAMIC_FACTORS: dict[str, str] = {"ep_latest": "roe_latest / pb_latest"}
 
@@ -40,12 +51,14 @@ REVERSE_FACTORS = {
 }
 
 # 多套权重方案（风格间加权、风格内等权；权重和 = 1.0）
+# 舆情为第 9 风格 (覆盖率低, 仅辅助), 初始权重 8%, 从其余风格匀出;
+# 后续由 /ic 端点按各风格 IC/IR 做数据驱动校准 (见任务「权重 IC 回测校准」)。
 WEIGHT_PRESETS: dict[str, dict[str, float]] = {
-    "均衡": {"动量": 0.15, "质量": 0.15, "成长": 0.15, "价值": 0.15, "规模": 0.10, "低波动": 0.10, "流动性": 0.10, "技术": 0.10},
-    "动量成长": {"动量": 0.25, "成长": 0.25, "质量": 0.10, "价值": 0.10, "规模": 0.05, "低波动": 0.05, "流动性": 0.10, "技术": 0.10},
-    "价值质量": {"质量": 0.25, "价值": 0.25, "成长": 0.10, "动量": 0.10, "规模": 0.10, "低波动": 0.10, "流动性": 0.05, "技术": 0.05},
-    "低波防御": {"低波动": 0.25, "质量": 0.20, "流动性": 0.15, "价值": 0.10, "规模": 0.10, "动量": 0.10, "成长": 0.05, "技术": 0.05},
-    "等权": {s: 0.125 for s, _ in STYLE_FACTORS},
+    "均衡": {"动量": 0.14, "质量": 0.14, "成长": 0.14, "价值": 0.14, "规模": 0.09, "低波动": 0.09, "流动性": 0.09, "技术": 0.09, "舆情": 0.08},
+    "动量成长": {"动量": 0.23, "成长": 0.23, "质量": 0.09, "价值": 0.09, "规模": 0.05, "低波动": 0.05, "流动性": 0.09, "技术": 0.09, "舆情": 0.08},
+    "价值质量": {"质量": 0.23, "价值": 0.23, "成长": 0.09, "动量": 0.09, "规模": 0.09, "低波动": 0.09, "流动性": 0.05, "技术": 0.05, "舆情": 0.08},
+    "低波防御": {"低波动": 0.23, "质量": 0.18, "流动性": 0.14, "价值": 0.09, "规模": 0.09, "动量": 0.09, "成长": 0.05, "技术": 0.05, "舆情": 0.08},
+    "等权": {**{s: 1.0 / 9 for s, _ in STYLE_FACTORS}, "舆情": 1.0 / 9},
 }
 
 DEFAULT_PRESET = "均衡"
@@ -149,6 +162,49 @@ def _load_name_map(request: Request) -> pl.DataFrame:
     ).unique(subset=["symbol"], keep="last")
 
 
+def _load_sentiment(request: Request) -> pl.DataFrame:
+    """读人气榜 + 研报评级快照表, 返回 symbol -> 舆情子因子列 (无数据的股票缺失)。
+
+    两张表均为 snapshot 模式 (ext_data/<id>/part.parquet), 覆盖率天然有限:
+    人气榜只吐前 100, 研报 30 天约数百只。缺失在 _compute_scores 里填中性。
+    """
+    from app.api.backtest import _get_engine
+
+    engine = _get_engine(request)
+    repo = getattr(engine, "repo", None)
+    data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
+    if data_dir is None:
+        return pl.DataFrame()
+
+    frames: list[pl.DataFrame] = []
+    for table, rename in (
+        ("ext_hot_rank", {"rank": "hot_rank", "rank_change_hist": "hot_rank_change_hist"}),
+        ("ext_research_report", {"rating_value": "report_rating_value", "predict_eps": "report_predict_eps"}),
+    ):
+        path = data_dir / "ext_data" / table / "part.parquet"
+        if not path.exists():
+            continue
+        try:
+            df = pl.read_parquet(path)
+        except Exception:  # noqa: BLE001
+            continue
+        if "symbol" not in df.columns:
+            continue
+        need = {k: v for k, v in rename.items() if k in df.columns}
+        if not need:
+            continue
+        sub = df.select([pl.col("symbol"), *[pl.col(k).cast(pl.Float64).alias(v) for k, v in need.items()]])
+        sub = sub.unique(subset=["symbol"], keep="last")
+        frames.append(sub)
+
+    if not frames:
+        return pl.DataFrame()
+    out = frames[0]
+    for f in frames[1:]:
+        out = out.join(f, on="symbol", how="outer", coalesce=True)
+    return out
+
+
 def _compute_scores(
     df: pl.DataFrame, weights: dict[str, float], *, by_date: bool = False,
 ) -> pl.DataFrame:
@@ -178,10 +234,36 @@ def _compute_scores(
         df = df.with_columns(pl.mean_horizontal([pl.col(f"_z_{f}") for f in factors]).alias(scol))
         df = df.with_columns(pl.when(pl.col(scol).is_null()).then(0.0).otherwise(pl.col(scol)).alias(scol))
 
+    # 舆情风格得分 (快照因子, 仅当日截面; by_date 历史回测无数据 → 全 0)
+    # 覆盖率低 (人气榜前100/研报数百只), z-score 后 clip ±3 防极端值主导;
+    # 缺失 (未进榜/无研报) 填 0 中性, 不扰动无舆情数据的股票。
+    sent_z_cols: list[str] = []
+    if by_date:
+        df = df.with_columns(pl.lit(0.0).alias(f"_score_{SENTIMENT_STYLE}"))
+    else:
+        for col, rev in SENTIMENT_FACTORS:
+            if col not in df.columns:
+                continue
+            z = f"_z_sent_{col}"
+            df = df.with_columns(
+                ((pl.col(col) - pl.col(col).mean()) / pl.col(col).std()).clip(-3.0, 3.0).alias(z)
+            )
+            if rev:
+                df = df.with_columns((-pl.col(z)).alias(z))
+            sent_z_cols.append(z)
+        if sent_z_cols:
+            sent = pl.mean_horizontal([pl.col(z) for z in sent_z_cols])
+            df = df.with_columns(
+                pl.when(sent.is_null()).then(0.0).otherwise(sent).alias(f"_score_{SENTIMENT_STYLE}")
+            )
+        else:
+            df = df.with_columns(pl.lit(0.0).alias(f"_score_{SENTIMENT_STYLE}"))
+
     composite = pl.lit(0.0)
     for style, _ in STYLE_FACTORS:
         composite = composite + pl.col(f"_score_{style}") * weights.get(style, 0.0)
-    return df.with_columns(composite.alias("composite_score")).drop(z_cols)
+    composite = composite + pl.col(f"_score_{SENTIMENT_STYLE}") * weights.get(SENTIMENT_STYLE, 0.0)
+    return df.with_columns(composite.alias("composite_score")).drop(z_cols + sent_z_cols)
 
 
 def _build_cross_section(request: Request, preset: str | None = None) -> tuple[pl.DataFrame, str]:
@@ -214,6 +296,11 @@ def _build_cross_section(request: Request, preset: str | None = None) -> tuple[p
     if not name_map.is_empty():
         cross = cross.join(name_map, on="symbol", how="left")
 
+    # 附加舆情子因子 (人气榜 + 研报评级, 无数据的股票列为 null)
+    sentiment = _load_sentiment(request)
+    if not sentiment.is_empty():
+        cross = cross.join(sentiment, on="symbol", how="left")
+
     # 剔除北交所与 ST 股（用户要求：投研排名只看沪深正常股）
     cross = cross.filter(
         (~pl.col("_is_bj").fill_null(False)) & (~pl.col("_is_st").fill_null(False))
@@ -242,7 +329,7 @@ def factor_rank(
     if industry:
         cross = cross.filter(pl.col("industry") == industry)
 
-    style_names = [s for s, _ in STYLE_FACTORS]
+    style_names = [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE]
     cols = [
         "rank", "symbol", "name", "composite_score", "industry",
         "change_pct", "turnover_rate", "momentum_20d",
@@ -260,7 +347,7 @@ def factor_rank(
 @router.get("/presets")
 def list_presets():
     """返回所有权重方案（供前端下拉切换）。"""
-    return {"presets": WEIGHT_PRESETS, "default": DEFAULT_PRESET, "styles": [s for s, _ in STYLE_FACTORS]}
+    return {"presets": WEIGHT_PRESETS, "default": DEFAULT_PRESET, "styles": [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE]}
 
 
 @router.get("/industries")
@@ -391,3 +478,105 @@ def factor_performance(
     benchmark = [{"date": str(d), "value": round(float(v), 4)} for d, v in zip(dates, bench_norm)]
 
     return {"nav": nav_series, "benchmark": benchmark, "metrics": metrics, "weights": weights, "preset": preset or DEFAULT_PRESET}
+
+
+@router.get("/ic")
+def factor_ic(
+    request: Request,
+    days: int = Query(default=120, ge=30, le=500, description="回看交易日数"),
+    preset: str | None = Query(default=None, description="权重方案（见 /presets，仅用于确定舆情基准权重）"),
+):
+    """因子 IC/IR 诊断：各风格因子得分与下期收益的截面相关性，用于数据驱动校准权重。
+
+    每日截面算 Pearson IC = corr(_score_style, next_ret)，跨日汇总：
+      ic_mean = IC 均值（因子收益期望方向与强度）
+      ic_std  = IC 标准差
+      ic_ir   = ic_mean / ic_std（信息比率，衡量因子稳定性）
+      ic_pos  = IC > 0 的交易日占比
+    舆情因子来自快照表（无历史序列），by_date 下恒 0 → 无法回测，IC 记为 null、权重保持预设值。
+    """
+    from app.api.backtest import _get_engine
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+    import numpy as np
+
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)
+
+    names = _all_factor_names()
+    config = FactorBatchConfig(
+        factor_names=names, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    svc = FactorBacktestService(_get_engine(request))
+    panel = svc._load_factor_panel(config, names, warmup_bars=60)
+
+    styles = [s for s, _ in STYLE_FACTORS]
+    empty = {"days": 0, "factors": [], "suggested_weights": {}, "preset": preset or DEFAULT_PRESET}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    panel = panel.sort(["symbol", "date"]).with_columns(
+        (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
+    )
+    panel = _add_beta_60d(panel)
+    # by_date=True 会产出各风格 _score_{style}；舆情因子历史无数据 → 恒 0
+    panel = _compute_scores(panel, _resolve_weights(preset), by_date=True)
+
+    # 保留 _score_{style} 与 next_ret，按日期算截面 Pearson IC
+    keep = ["symbol", "date", "next_ret", *[f"_score_{s}" for s in styles]]
+    panel = panel.select(keep).filter(pl.col("next_ret").is_not_null())
+
+    def _ic_expr(score_col: str) -> pl.Expr:
+        dx = pl.col(score_col) - pl.col(score_col).mean()
+        dy = pl.col("next_ret") - pl.col("next_ret").mean()
+        cov = (dx * dy).mean()
+        vx = (dx * dx).mean()
+        vy = (dy * dy).mean()
+        return cov / (vx.sqrt() * vy.sqrt())
+
+    ic = panel.group_by("date").agg(
+        [_ic_expr(f"_score_{s}").alias(s) for s in styles]
+    ).sort("date").drop_nulls(subset=styles)
+
+    if ic.height < 20:
+        return empty
+
+    factors: list[dict] = []
+    ic_ir_map: dict[str, float] = {}
+    for s in styles:
+        series = ic[s].drop_nulls().to_numpy()
+        if series.size < 20:
+            factors.append({"style": s, "ic_mean": None, "ic_std": None, "ic_ir": None, "ic_pos": None, "obs": int(series.size)})
+            ic_ir_map[s] = 0.0
+            continue
+        ic_mean = float(np.mean(series))
+        ic_std = float(np.std(series, ddof=1))
+        ic_ir = float(ic_mean / ic_std) if ic_std > 1e-12 else 0.0
+        ic_pos = float((series > 0).mean())
+        factors.append({
+            "style": s,
+            "ic_mean": round(ic_mean, 6),
+            "ic_std": round(ic_std, 6),
+            "ic_ir": round(ic_ir, 6),
+            "ic_pos": round(ic_pos, 4),
+            "obs": int(series.size),
+        })
+        ic_ir_map[s] = ic_ir
+
+    # 建议权重：8 个可回测风格按 max(ic_ir, 0) 占比分配（占 1 - 舆情权重），舆情保持预设值
+    sent_w = _resolve_weights(preset).get(SENTIMENT_STYLE, 0.08)
+    pos = {s: max(ic_ir_map.get(s, 0.0), 0.0) for s in styles}
+    total = sum(pos.values())
+    if total <= 1e-12:
+        # 全为负/无有效 IC → 8 风格等权兜底
+        suggested = {s: round((1.0 - sent_w) / len(styles), 6) for s in styles}
+    else:
+        suggested = {s: round((1.0 - sent_w) * pos[s] / total, 6) for s in styles}
+    suggested[SENTIMENT_STYLE] = round(sent_w, 6)
+
+    return {
+        "days": int(ic.height),
+        "factors": factors,
+        "suggested_weights": suggested,
+        "preset": preset or DEFAULT_PRESET,
+        "note": "舆情因子为快照数据、无历史序列，IC 记为 null，权重保持预设值；建议权重仅对 8 个可回测风格按正 IC_IR 归一化。",
+    }

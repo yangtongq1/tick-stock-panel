@@ -2128,6 +2128,233 @@ def margin_detail(
     return {"data": rows, "date": d}
 
 
+# ---------------------------------------------------------------------------
+# 舆情数据: 人气榜 (东财 emappdata) + 研报评级 (东财 reportapi)
+# ---------------------------------------------------------------------------
+
+EM_HOT_RANK = "http://emappdata.eastmoney.com/stockrank/getAllCurrentList"
+EM_HOT_GLOBAL_ID = "786e4c21-70dc-435a-93bb-38"
+
+_HOT_TTL = 600.0  # 人气榜当日相对稳定, 10 分钟缓存
+_HOT_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_HOT_LOCK = threading.Lock()
+
+
+def _em_symbol(sc: str) -> str:
+    """'SZ000158' / 'SH600519' / 'BJ83xxxx' → '000158.SZ' / '600519.SH'"""
+    sc = str(sc or "").strip()
+    if len(sc) < 7 or sc[:2] not in ("SZ", "SH", "BJ"):
+        return sc
+    return f"{sc[2:]}.{sc[:2]}"
+
+
+def _em_market_suffix(market: str) -> str:
+    """东财 market 字段 → 交易所后缀。BEIJING→.BJ / SHANGHAI→.SH / SHENZHEN→.SZ"""
+    m = str(market or "").upper()
+    if m == "BEIJING":
+        return ".BJ"
+    if m == "SHANGHAI":
+        return ".SH"
+    return ".SZ"
+
+
+def _fetch_hot_rank() -> list[dict]:
+    """东财人气榜 (人气 Top100, 接口 pageSize 上限 100 且 pageNo 无效)。
+
+    实测: pageSize>100 返回空, pageNo=2 返回空 —— 东财人气榜只吐前 100 名
+    (guba 人气榜口径), 与 akshare stock_hot_rank_em 默认 100 条一致。
+    返回 [{'symbol','rank','rank_change','rank_change_hist'}]。
+    rank=人气排名(1=最热); rank_change=较昨日排名变化(正=上升);
+    rank_change_hist=较长周期排名变化(正=上升)。
+    """
+    rows: list[dict] = []
+    page = 1
+    while page <= 60:
+        payload = {
+            "appId": "appId01",
+            "globalId": EM_HOT_GLOBAL_ID,
+            "marketType": "",
+            "pageNo": page,
+            "pageSize": 100,
+        }
+        d = None
+        for attempt in range(3):
+            try:
+                r = _requests_mod.post(
+                    EM_HOT_RANK, json=payload, headers=HEADERS, timeout=8
+                )
+                if r.status_code == 200 and r.content.strip():
+                    d = r.json()
+                    break
+            except _requests_exc:  # noqa: BLE001
+                pass
+            if attempt < 2:
+                time.sleep(0.4)
+        if d is None or d.get("code") != 0:
+            break
+        batch = d.get("data") or []
+        if not batch:
+            break
+        for it in batch:
+            sym = _em_symbol(it.get("sc"))
+            if not sym:
+                continue
+            rows.append({
+                "symbol": sym,
+                "rank": int(it.get("rk") or 0),
+                "rank_change": int(it.get("rc") or 0),
+                "rank_change_hist": int(it.get("hisRc") or 0),
+            })
+        if len(batch) < 100:
+            break
+        page += 1
+    return rows
+
+
+@app.get("/hot_rank")
+def hot_rank(refresh: bool = False) -> dict:
+    """东财人气榜 (全市场关注度排名, 投研舆情因子关注度子项)。
+
+    输出行: symbol / name / rank / rank_change / rank_change_hist。
+    rank 越小越热; 两个 change 正值=排名上升=关注度上升。盘中缓存 10 分钟。
+    """
+    with _HOT_LOCK:
+        if not refresh and _HOT_CACHE["rows"] and \
+                time.time() - _HOT_CACHE["last_ok"] < _HOT_TTL:
+            return {"data": _HOT_CACHE["rows"]}
+    try:
+        rows = _fetch_hot_rank()
+    except Exception as e:  # noqa: BLE001
+        log.warning("hot_rank fetch fail: %s", e)
+        rows = []
+    if rows:
+        # 附加名称 (全市场快照 by_symbol, 90s 刷新, 覆盖足够新)
+        for it in rows:
+            rt = _FULL_RT_STATE["by_symbol"].get(it["symbol"])
+            if rt:
+                it["name"] = rt.get("name")
+        with _HOT_LOCK:
+            _HOT_CACHE["rows"] = rows
+            _HOT_CACHE["last_ok"] = time.time()
+        log.info("hot_rank: %d rows", len(rows))
+        return {"data": rows}
+    with _HOT_LOCK:
+        if _HOT_CACHE["rows"]:
+            return {"data": _HOT_CACHE["rows"], "stale": True}
+    return {"data": [], "error": "东财人气榜接口失败"}
+
+
+EM_REPORT = "https://reportapi.eastmoney.com/report/list"
+_REPORT_TTL = 3600.0 * 6  # 研报盘后更新, 6 小时缓存
+_REPORT_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_REPORT_LOCK = threading.Lock()
+
+
+def _fetch_research_report(days: int = 30) -> list[dict]:
+    """东财研报列表: 最近 days 自然日研报, 按股票聚合最新评级/盈利预测。
+
+    评级值 (emRatingValue, 实测): 买入=3 / 增持=2 / 中性=0 (越大越看好,
+    减持/卖出为负)。盈利预测取最新一篇的 predictNextYearEps/Pe (机构对
+    下一财年的一致预期)。目标价 indvAimPriceT 常为空, 覆盖率低。
+    返回 [{'symbol','name','rating','rating_value','rating_change',
+           'predict_eps','predict_pe','aim_price'}]
+    """
+    from datetime import timedelta
+
+    end = datetime.now()
+    start = end - timedelta(days=days)
+
+    agg: dict[str, dict] = {}
+    page = 1
+    while page <= 20:
+        url = (
+            f"{EM_REPORT}?industryCode=*&pageSize=100&industry=*"
+            f"&rating=&ratingChange=&beginTime={start.strftime('%Y-%m-%d')}"
+            f"&endTime={end.strftime('%Y-%m-%d')}&pageNo={page}&fields=&qType=0"
+        )
+        r = None
+        for attempt in range(3):
+            try:
+                r = _requests_mod.get(url, headers={
+                    **HEADERS, "Referer": "https://data.eastmoney.com/"}, timeout=10)
+                if r.status_code == 200:
+                    break
+            except _requests_exc:  # noqa: BLE001
+                pass
+            if attempt < 2:
+                time.sleep(0.5)
+        if r is None or r.status_code != 200:
+            break
+        try:
+            payload = r.json()
+        except Exception:  # noqa: BLE001
+            break
+        batch = payload.get("data") or []
+        if not batch:
+            break
+        for it in batch:
+            code = str(it.get("stockCode") or "").strip()
+            if not code:
+                continue
+            sym = code + _em_market_suffix(it.get("market"))
+            cur = agg.get(sym)
+            if cur is None:
+                cur = {
+                    "symbol": sym,
+                    "name": it.get("stockName"),
+                    "rating": it.get("emRatingName"),
+                    "rating_value": it.get("emRatingValue"),
+                    "rating_change": it.get("ratingChange"),
+                    "predict_eps": None,
+                    "predict_pe": None,
+                    "aim_price": None,
+                }
+                agg[sym] = cur
+            # 列表按时间倒序, 首个即最新; 只补尚未填的字段
+            if cur.get("predict_eps") in (None, "") and it.get("predictNextYearEps"):
+                cur["predict_eps"] = it.get("predictNextYearEps")
+                cur["predict_pe"] = it.get("predictNextYearPe")
+            if cur.get("aim_price") in (None, "") and it.get("indvAimPriceT"):
+                cur["aim_price"] = it.get("indvAimPriceT")
+        if len(batch) < 100:
+            break
+        page += 1
+    return list(agg.values())
+
+
+@app.get("/research_report")
+def research_report(
+    days: int = 30,
+    refresh: bool = False,
+) -> dict:
+    """东财研报评级 (全市场, 投研舆情因子分析师预期子项)。
+
+    输出行: symbol / name / rating(评级名) / rating_value(买入3>增持2>中性0)
+    / rating_change / predict_eps(下一财年预测EPS) / predict_pe / aim_price。
+    按最近 days 自然日研报聚合 (缺省 30 天)。缓存 6 小时。
+    """
+    days = max(1, min(int(days), 90))
+    key = f"report_{days}"
+    with _REPORT_LOCK:
+        st = _REPORT_CACHE.get(key)
+        if not refresh and st and time.time() - st["last_ok"] < _REPORT_TTL:
+            return {"data": st["rows"]}
+    try:
+        rows = _fetch_research_report(days)
+    except Exception as e:  # noqa: BLE001
+        log.warning("research_report fetch fail: %s", e)
+        rows = []
+    if rows:
+        with _REPORT_LOCK:
+            _REPORT_CACHE[key] = {"rows": rows, "last_ok": time.time()}
+        log.info("research_report %dd: %d stocks", days, len(rows))
+        return {"data": rows}
+    with _REPORT_LOCK:
+        if _REPORT_CACHE.get(key):
+            return {"data": _REPORT_CACHE[key]["rows"], "stale": True}
+    return {"data": [], "error": "东财研报接口失败"}
+
+
 @app.on_event("startup")
 def _start_full_rt_refresher() -> None:
     """FastAPI startup: 拉起全市场行情后台刷新线程 (90s 一轮)"""

@@ -56,12 +56,14 @@ _SEED_MARKER = ".builtin_presets_seeded"
 # v2 = 2026-11-19 涨停板三池 (ext_zt_pool / ext_zb_pool / ext_dt_pool)。
 # v3 = 2026-11-19 资金流向 (ext_fund_flow / ext_fund_flow_board)。
 # v4 = 2026-11-23 外围行情 (ext_global: 指数/汇率/能源/贵金属/LME)。
+# v5 = 2026-12-04 舆情 (ext_hot_rank 人气榜 / ext_research_report 研报评级)。
 _SEED_BATCH_MARKER = ".builtin_presets_batch"
-_SEED_BATCH_VERSION = 4
+_SEED_BATCH_VERSION = 5
 _SEED_BATCH_MEMBERS = {
     2: ("ext_zt_pool", "ext_zb_pool", "ext_dt_pool"),
     3: ("ext_fund_flow", "ext_fund_flow_board"),
     4: ("ext_global",),
+    5: ("ext_hot_rank", "ext_research_report"),
 }
 
 
@@ -356,11 +358,83 @@ def _global_market_preset() -> ExtConfig:
     )
 
 
+def _hot_rank_preset() -> ExtConfig:
+    """人气榜 (东财 emappdata, 经本地 aksource /hot_rank) — snapshot 当日快照。
+
+    东财人气榜只吐前 100 名 (接口 pageSize 上限 100 且 pageNo 无效),
+    故本表只有约 100 行 — 覆盖全市场最热标的, 投研舆情因子的「关注度」子项。
+    缺失 (未进榜) 的股票在因子层填中性, 不影响主因子排序。
+    """
+    return ExtConfig(
+        id="ext_hot_rank",
+        label="人气榜",
+        mode="snapshot",
+        fields=[
+            ExtField("symbol", "string", "标的代码"),
+            ExtField("code", "string", "代码"),
+            ExtField("name", "string", "股票简称"),
+            ExtField("rank", "int", "人气排名 (1=最热)"),
+            ExtField("rank_change", "int", "较昨日排名变化 (正=上升)"),
+            ExtField("rank_change_hist", "int", "较长周期排名变化 (正=上升)"),
+        ],
+        description="东方财富人气榜 Top100 (经本地 aksource 聚合; 关注度舆情因子)",
+        symbol_map={"type": "mapped", "col": "symbol"},
+        code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
+        pull=PullConfig(
+            url="http://127.0.0.1:3021/hot_rank",
+            method="GET",
+            response_path="data",
+            field_map={},
+            auth={"type": "none"},
+            timeout_seconds=60,
+            schedule_minutes=60,
+            enabled=True,
+        ),
+    )
+
+
+def _research_report_preset() -> ExtConfig:
+    """研报评级 (东财 reportapi, 经本地 aksource /research_report) — snapshot。
+
+    最近 30 自然日研报按股票聚合: 最新评级/评级值(买入3>增持2>中性0)/
+    评级变化/下一财年预测 EPS/PE/目标价。投研舆情因子的「分析师预期」子项。
+    """
+    return ExtConfig(
+        id="ext_research_report",
+        label="研报评级",
+        mode="snapshot",
+        fields=[
+            ExtField("symbol", "string", "标的代码"),
+            ExtField("code", "string", "代码"),
+            ExtField("name", "string", "股票简称"),
+            ExtField("rating", "string", "评级名称 (买入/增持/中性…)"),
+            ExtField("rating_value", "float", "评级值 (买入3>增持2>中性0)"),
+            ExtField("rating_change", "float", "评级变化"),
+            ExtField("predict_eps", "float", "下一财年预测 EPS"),
+            ExtField("predict_pe", "float", "下一财年预测 PE"),
+            ExtField("aim_price", "float", "目标价"),
+        ],
+        description="东方财富研报评级 (经本地 aksource 聚合; 分析师预期舆情因子)",
+        symbol_map={"type": "mapped", "col": "symbol"},
+        code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
+        pull=PullConfig(
+            url="http://127.0.0.1:3021/research_report?days=30",
+            method="GET",
+            response_path="data",
+            field_map={},
+            auth={"type": "none"},
+            timeout_seconds=120,
+            schedule_minutes=360,
+            enabled=True,
+        ),
+    )
+
+
 def _presets() -> list[ExtConfig]:
     return [_concept_preset(), _industry_preset(), _fund_flow_preset(), _fund_flow_board_preset()] + [
         _zt_pool_preset(pool, cid, label, extra)
         for pool, cid, label, extra in _ZT_POOLS_DEF
-    ] + [_global_market_preset()]
+    ] + [_global_market_preset(), _hot_rank_preset(), _research_report_preset()]
 
 
 def get_preset(config_id: str) -> ExtConfig | None:
