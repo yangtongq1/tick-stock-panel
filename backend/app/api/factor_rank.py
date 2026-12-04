@@ -27,15 +27,17 @@ STYLE_FACTORS: list[tuple[str, list[str]]] = [
     ("技术", ["rsi_6", "rsi_24", "kdj_k", "kdj_d"]),
 ]
 
-# 舆情风格因子：数据来自 ext_data 快照表（人气榜 + 研报评级），不在因子面板里，
-# 由 _load_sentiment 单独加载。仅当日截面有数据（历史回测 by_date=True 时全 0）。
-# 子因子 (ext 列名, 是否反向)：反向 = 数值越小越优。
+# 舆情风格因子：数据来自 ext_data 快照表（人气榜 + 研报评级 + 股吧情绪），不在因子面板里，
+# 由 _load_sentiment 单独加载并合成。仅当日截面有数据（历史回测 by_date=True 时全 0）。
+# 子因子 (合成列名, 是否反向)：反向 = 数值越小越优。
+# 关键: 热度要区分方向——「涨出来的热度」算正、「跌出来的热度」算负, 由 hot_directional 承载。
 SENTIMENT_STYLE = "舆情"
 SENTIMENT_FACTORS: list[tuple[str, bool]] = [
-    ("hot_rank", True),              # 人气排名 (1=最热) → 越小越热, 反向
+    ("hot_directional", False),      # 带方向热度 = 热度强度 × 涨跌方向 (涨正跌负)
     ("hot_rank_change_hist", False), # 较长周期排名变化, 正=关注度上升
     ("report_rating_value", False),  # 评级值 买入3>增持2>中性0, 越大越看好
     ("report_predict_eps", False),   # 下一财年机构预测 EPS, 越大越好
+    ("guba_sentiment", False),       # 股吧散户情绪 (-1~1, 正=偏多 负=偏空)
 ]
 
 # 动态合成因子（z-score 前由基础因子算出）：盈利收益率 EP = ROE / PB
@@ -163,10 +165,12 @@ def _load_name_map(request: Request) -> pl.DataFrame:
 
 
 def _load_sentiment(request: Request) -> pl.DataFrame:
-    """读人气榜 + 研报评级快照表, 返回 symbol -> 舆情子因子列 (无数据的股票缺失)。
+    """读人气榜 + 研报评级 + 股吧情绪快照表, 返回 symbol -> 舆情子因子列 (无数据的股票缺失)。
 
-    两张表均为 snapshot 模式 (ext_data/<id>/part.parquet), 覆盖率天然有限:
-    人气榜只吐前 100, 研报 30 天约数百只。缺失在 _compute_scores 里填中性。
+    三张表均为 snapshot 模式 (ext_data/<id>/part.parquet), 覆盖率天然有限:
+    人气榜只吐前 100, 研报 30 天约数百只, 股吧覆盖人气榜中抓取成功的标的。
+    缺失在 _compute_scores 里填中性。hot_directional 由人气榜 rank 与当日
+    涨跌幅 change_pct 合成: 热度强度 × 涨跌方向 (涨的热度正、跌的热度负)。
     """
     from app.api.backtest import _get_engine
 
@@ -177,25 +181,56 @@ def _load_sentiment(request: Request) -> pl.DataFrame:
         return pl.DataFrame()
 
     frames: list[pl.DataFrame] = []
-    for table, rename in (
-        ("ext_hot_rank", {"rank": "hot_rank", "rank_change_hist": "hot_rank_change_hist"}),
-        ("ext_research_report", {"rating_value": "report_rating_value", "predict_eps": "report_predict_eps"}),
-    ):
-        path = data_dir / "ext_data" / table / "part.parquet"
-        if not path.exists():
-            continue
+
+    # 1) 人气榜 → 带方向热度 hot_directional + 关注度趋势
+    hp = data_dir / "ext_data" / "ext_hot_rank" / "part.parquet"
+    if hp.exists():
         try:
-            df = pl.read_parquet(path)
+            hot = pl.read_parquet(hp)
+            if "symbol" in hot.columns and "rank" in hot.columns:
+                hot = hot.unique(subset=["symbol"], keep="last")
+                exprs = [
+                    pl.col("symbol"),
+                    ((101.0 - pl.col("rank").cast(pl.Float64)) / 100.0).alias("_hotness"),
+                ]
+                if "change_pct" in hot.columns:
+                    exprs.append(pl.col("change_pct").cast(pl.Float64).fill_null(0.0).alias("_hot_dir_pct"))
+                else:
+                    exprs.append(pl.lit(0.0).alias("_hot_dir_pct"))
+                if "rank_change_hist" in hot.columns:
+                    exprs.append(pl.col("rank_change_hist").cast(pl.Float64).alias("hot_rank_change_hist"))
+                hot = hot.select(exprs)
+                hot = hot.with_columns(
+                    (pl.col("_hotness") * pl.when(pl.col("_hot_dir_pct") > 0).then(1.0)
+                     .when(pl.col("_hot_dir_pct") < 0).then(-1.0).otherwise(0.0)).alias("hot_directional")
+                ).drop(["_hotness", "_hot_dir_pct"])
+                frames.append(hot)
         except Exception:  # noqa: BLE001
-            continue
-        if "symbol" not in df.columns:
-            continue
-        need = {k: v for k, v in rename.items() if k in df.columns}
-        if not need:
-            continue
-        sub = df.select([pl.col("symbol"), *[pl.col(k).cast(pl.Float64).alias(v) for k, v in need.items()]])
-        sub = sub.unique(subset=["symbol"], keep="last")
-        frames.append(sub)
+            pass
+
+    # 2) 研报 → 评级值 + 预测 EPS
+    rp = data_dir / "ext_data" / "ext_research_report" / "part.parquet"
+    if rp.exists():
+        try:
+            rep = pl.read_parquet(rp)
+            if "symbol" in rep.columns:
+                need = {k: v for k, v in {"rating_value": "report_rating_value", "predict_eps": "report_predict_eps"}.items() if k in rep.columns}
+                if need:
+                    rep = rep.select([pl.col("symbol"), *[pl.col(k).cast(pl.Float64).alias(v) for k, v in need.items()]])
+                    frames.append(rep.unique(subset=["symbol"], keep="last"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 3) 股吧情绪 → 散户情绪
+    gp = data_dir / "ext_data" / "ext_guba_sentiment" / "part.parquet"
+    if gp.exists():
+        try:
+            gub = pl.read_parquet(gp)
+            if "symbol" in gub.columns and "sentiment_score" in gub.columns:
+                gub = gub.select([pl.col("symbol"), pl.col("sentiment_score").cast(pl.Float64).alias("guba_sentiment")])
+                frames.append(gub.unique(subset=["symbol"], keep="last"))
+        except Exception:  # noqa: BLE001
+            pass
 
     if not frames:
         return pl.DataFrame()
@@ -235,8 +270,9 @@ def _compute_scores(
         df = df.with_columns(pl.when(pl.col(scol).is_null()).then(0.0).otherwise(pl.col(scol)).alias(scol))
 
     # 舆情风格得分 (快照因子, 仅当日截面; by_date 历史回测无数据 → 全 0)
-    # 覆盖率低 (人气榜前100/研报数百只), z-score 后 clip ±3 防极端值主导;
-    # 缺失 (未进榜/无研报) 填 0 中性, 不扰动无舆情数据的股票。
+    # 覆盖率低 (人气榜前100/研报数百只/股吧数十只), z-score 后 clip ±3 防极端值主导;
+    # 缺失 (未进榜/无研报/无股吧样本) 填 0 中性, 不扰动无舆情数据的股票。
+    # 方向由 hot_directional(涨正跌负) 与 guba_sentiment(偏多偏空) 承载。
     sent_z_cols: list[str] = []
     if by_date:
         df = df.with_columns(pl.lit(0.0).alias(f"_score_{SENTIMENT_STYLE}"))
@@ -278,6 +314,12 @@ def _build_cross_section(request: Request, preset: str | None = None) -> tuple[p
     latest_date = panel["date"].max()
     cross = panel.filter(pl.col("date") == latest_date).unique(subset=["symbol"], keep="last")
 
+    # 先附加舆情子因子 (人气榜 + 研报评级, 无数据的股票列为 null),
+    # 必须在 _compute_scores 之前 join, 否则舆情得分因缺列恒为 0
+    sentiment = _load_sentiment(request)
+    if not sentiment.is_empty():
+        cross = cross.join(sentiment, on="symbol", how="left")
+
     weights = _resolve_weights(preset)
     cross = _compute_scores(cross, weights)
 
@@ -295,11 +337,6 @@ def _build_cross_section(request: Request, preset: str | None = None) -> tuple[p
     name_map = _load_name_map(request)
     if not name_map.is_empty():
         cross = cross.join(name_map, on="symbol", how="left")
-
-    # 附加舆情子因子 (人气榜 + 研报评级, 无数据的股票列为 null)
-    sentiment = _load_sentiment(request)
-    if not sentiment.is_empty():
-        cross = cross.join(sentiment, on="symbol", how="left")
 
     # 剔除北交所与 ST 股（用户要求：投研排名只看沪深正常股）
     cross = cross.filter(
@@ -543,7 +580,8 @@ def factor_ic(
     factors: list[dict] = []
     ic_ir_map: dict[str, float] = {}
     for s in styles:
-        series = ic[s].drop_nulls().to_numpy()
+        series = ic[s].to_numpy()
+        series = series[np.isfinite(series)]  # 剔除 nan/inf (常数得分/零方差日会得 0/0)
         if series.size < 20:
             factors.append({"style": s, "ic_mean": None, "ic_std": None, "ic_ir": None, "ic_pos": None, "obs": int(series.size)})
             ic_ir_map[s] = 0.0

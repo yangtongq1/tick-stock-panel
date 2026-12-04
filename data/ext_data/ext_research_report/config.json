@@ -1,0 +1,102 @@
+{
+  "id": "ext_research_report",
+  "label": "研报评级",
+  "mode": "snapshot",
+  "fields": [
+    {
+      "name": "symbol",
+      "dtype": "string",
+      "label": "标的代码"
+    },
+    {
+      "name": "code",
+      "dtype": "string",
+      "label": "代码"
+    },
+    {
+      "name": "name",
+      "dtype": "string",
+      "label": "股票简称"
+    },
+    {
+      "name": "rating",
+      "dtype": "string",
+      "label": "评级名称 (买入/增持/中性…)"
+    },
+    {
+      "name": "rating_value",
+      "dtype": "float",
+      "label": "评级值 (买入3>增持2>中性0)"
+    },
+    {
+      "name": "rating_change",
+      "dtype": "float",
+      "label": "评级变化"
+    },
+    {
+      "name": "predict_eps",
+      "dtype": "float",
+      "label": "下一财年预测 EPS"
+    },
+    {
+      "name": "predict_pe",
+      "dtype": "float",
+      "label": "下一财年预测 PE"
+    },
+    {
+      "name": "aim_price",
+      "dtype": "float",
+      "label": "目标价"
+    }
+  ],
+  "description": "东方财富研报评级 (经本地 aksource 聚合; 分析师预期舆情因子)",
+  "symbol_map": {
+    "type": "mapped",
+    "col": "symbol"
+  },
+  "code_map": {
+    "type": "computed",
+    "from": "symbol",
+    "method": "strip_exchange"
+  },
+  "market_level": false,
+  "created_at": "2026-12-04T19:01:36.502597",
+  "updated_at": "2026-12-04T19:55:21.622549",
+  "pull": {
+    "url": "http://127.0.0.1:3021/research_report?days=30",
+    "method": "GET",
+    "headers": {},
+    "body": null,
+    "response_path": "data",
+    "field_map": {},
+    "schedule_minutes": 360,
+    "schedule_seconds": null,
+    "enabled": true,
+    "last_run": "2026-12-04T11:55:21.618547+00:00",
+    "last_status": "success",
+    "last_message": "632 rows @ 2026-12-04",
+    "last_rows": 632,
+    "next_run": "2026-12-04T17:55:21.621552+00:00",
+    "time_window_start": null,
+    "time_window_end": null,
+    "date_param": null,
+    "date_format": "iso",
+    "time_field": null,
+    "since_param": null,
+    "granularity": "auto",
+    "auth": {
+      "type": "none"
+    },
+    "timeout_seconds": 120,
+    "page_param": null,
+    "page_size_param": null,
+    "page_size": 0,
+    "page_start": 1,
+    "max_pages": 20,
+    "fanout": null,
+    "schedule_time": null,
+    "schedule_period": "daily",
+    "schedule_day": 1,
+    "schedule_trading_only": false
+  }
+}

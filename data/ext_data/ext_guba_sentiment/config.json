@@ -1,0 +1,92 @@
+{
+  "id": "ext_guba_sentiment",
+  "label": "股吧情绪",
+  "mode": "snapshot",
+  "fields": [
+    {
+      "name": "symbol",
+      "dtype": "string",
+      "label": "标的代码"
+    },
+    {
+      "name": "code",
+      "dtype": "string",
+      "label": "代码"
+    },
+    {
+      "name": "name",
+      "dtype": "string",
+      "label": "股票简称"
+    },
+    {
+      "name": "sentiment_score",
+      "dtype": "float",
+      "label": "情绪分 (-1~1, 正=偏多 负=偏空)"
+    },
+    {
+      "name": "bull_count",
+      "dtype": "int",
+      "label": "看多帖数"
+    },
+    {
+      "name": "bear_count",
+      "dtype": "int",
+      "label": "看空帖数"
+    },
+    {
+      "name": "post_count",
+      "dtype": "int",
+      "label": "采样帖数"
+    }
+  ],
+  "description": "东方财富股吧散户情绪 (经本地 aksource 词典法聚合; 情绪方向舆情因子)",
+  "symbol_map": {
+    "type": "mapped",
+    "col": "symbol"
+  },
+  "code_map": {
+    "type": "computed",
+    "from": "symbol",
+    "method": "strip_exchange"
+  },
+  "market_level": false,
+  "created_at": "2026-12-04T19:55:19.434315",
+  "updated_at": "2026-12-04T19:55:19.860345",
+  "pull": {
+    "url": "http://127.0.0.1:3021/guba_sentiment",
+    "method": "GET",
+    "headers": {},
+    "body": null,
+    "response_path": "data",
+    "field_map": {},
+    "schedule_minutes": 120,
+    "schedule_seconds": null,
+    "enabled": true,
+    "last_run": "2026-12-04T11:55:19.830344+00:00",
+    "last_status": "success",
+    "last_message": "47 rows @ 2026-12-04",
+    "last_rows": 47,
+    "next_run": "2026-12-04T13:55:19.851345+00:00",
+    "time_window_start": null,
+    "time_window_end": null,
+    "date_param": null,
+    "date_format": "iso",
+    "time_field": null,
+    "since_param": null,
+    "granularity": "auto",
+    "auth": {
+      "type": "none"
+    },
+    "timeout_seconds": 180,
+    "page_param": null,
+    "page_size_param": null,
+    "page_size": 0,
+    "page_start": 1,
+    "max_pages": 20,
+    "fanout": null,
+    "schedule_time": null,
+    "schedule_period": "daily",
+    "schedule_day": 1,
+    "schedule_trading_only": false
+  }
+}

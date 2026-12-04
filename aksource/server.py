@@ -2204,6 +2204,7 @@ def _fetch_hot_rank() -> list[dict]:
                 "rank": int(it.get("rk") or 0),
                 "rank_change": int(it.get("rc") or 0),
                 "rank_change_hist": int(it.get("hisRc") or 0),
+                "change_pct": 0.0,  # 当日涨跌幅, 由 hot_rank 端点实时回填 (判断热度方向)
             })
         if len(batch) < 100:
             break
@@ -2215,8 +2216,9 @@ def _fetch_hot_rank() -> list[dict]:
 def hot_rank(refresh: bool = False) -> dict:
     """东财人气榜 (全市场关注度排名, 投研舆情因子关注度子项)。
 
-    输出行: symbol / name / rank / rank_change / rank_change_hist。
-    rank 越小越热; 两个 change 正值=排名上升=关注度上升。盘中缓存 10 分钟。
+    输出行: symbol / name / rank / rank_change / rank_change_hist / change_pct。
+    rank 越小越热; 两个 change 正值=排名上升=关注度上升;
+    change_pct 为当日涨跌幅, 用于区分「涨出来的热度」与「跌出来的热度」。盘中缓存 10 分钟。
     """
     with _HOT_LOCK:
         if not refresh and _HOT_CACHE["rows"] and \
@@ -2228,11 +2230,13 @@ def hot_rank(refresh: bool = False) -> dict:
         log.warning("hot_rank fetch fail: %s", e)
         rows = []
     if rows:
-        # 附加名称 (全市场快照 by_symbol, 90s 刷新, 覆盖足够新)
+        # 附加名称 + 当日涨跌幅 (全市场快照 by_symbol, 90s 刷新, 覆盖足够新;
+        # change_pct 用于判断热度方向: 涨出来的热度为正, 跌出来的热度为负)
         for it in rows:
             rt = _FULL_RT_STATE["by_symbol"].get(it["symbol"])
             if rt:
                 it["name"] = rt.get("name")
+                it["change_pct"] = rt.get("change_pct", 0.0)
         with _HOT_LOCK:
             _HOT_CACHE["rows"] = rows
             _HOT_CACHE["last_ok"] = time.time()
@@ -2248,6 +2252,16 @@ EM_REPORT = "https://reportapi.eastmoney.com/report/list"
 _REPORT_TTL = 3600.0 * 6  # 研报盘后更新, 6 小时缓存
 _REPORT_CACHE: dict = {"rows": [], "last_ok": 0.0}
 _REPORT_LOCK = threading.Lock()
+
+
+def _num(v):
+    """把东财研报的数值字段 (常为字符串, 空串表示缺失) 规整为 float 或 None。"""
+    if v is None or v == "":
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _fetch_research_report(days: int = 30) -> list[dict]:
@@ -2319,6 +2333,13 @@ def _fetch_research_report(days: int = 30) -> list[dict]:
         if len(batch) < 100:
             break
         page += 1
+    # 数值字段规整: 东财返回字符串且空串表示缺失, 转 float 或 None (否则 TSP 侧 str→f64 会崩)
+    for cur in agg.values():
+        cur["rating_value"] = _num(cur.get("rating_value"))
+        cur["rating_change"] = _num(cur.get("rating_change"))
+        cur["predict_eps"] = _num(cur.get("predict_eps"))
+        cur["predict_pe"] = _num(cur.get("predict_pe"))
+        cur["aim_price"] = _num(cur.get("aim_price"))
     return list(agg.values())
 
 
@@ -2353,6 +2374,114 @@ def research_report(
         if _REPORT_CACHE.get(key):
             return {"data": _REPORT_CACHE[key]["rows"], "stale": True}
     return {"data": [], "error": "东财研报接口失败"}
+
+
+# ---------------------------------------------------------------------------
+# 舆情数据: 股吧情绪 (东财股吧帖子标题, 词典法多空分类)
+# ---------------------------------------------------------------------------
+
+GUBAT_TTL = 3600.0 * 2  # 股吧帖子情绪相对稳定, 2 小时缓存
+_GUBAT_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_GUBAT_LOCK = threading.Lock()
+
+# 多空关键词词典 (帖子标题命中即计方向票)
+BULL_WORDS = (
+    "涨停", "利好", "突破", "买入", "加仓", "看多", "翻倍", "大涨", "走强",
+    "修复", "重返", "抢筹", "增持", "飙升", "新高", "强势", "翻红", "回升",
+    "反弹", "爆发", "暴涨", "上攻", "多头", "起飞", "翻番", "启动", "放量",
+)
+BEAR_WORDS = (
+    "跌停", "利空", "卖出", "减仓", "看空", "暴跌", "风险", "减持", "崩盘",
+    "退市", "亏损", "跳水", "破位", "下挫", "回落", "套牢", "踩雷", "暴雷",
+    "腰斩", "阴跌", "砸盘", "空头", "割肉", "大跌", "危险", "闪崩", "补跌",
+)
+
+
+def _guba_sentiment_of(titles: list[str]) -> tuple[float, int, int]:
+    """对一批帖子标题做词典法多空分类, 返回 (sentiment_score, bull_count, bear_count)。
+
+    每个标题按命中看多/看空关键词数量定方向 (多>空记看多一票, 反之看空一票),
+    得分为 (看多-看空)/(看多+看空+1), 范围 [-1, 1], 分母 +1 平滑无情绪样本。
+    """
+    bull = bear = 0
+    for t in titles:
+        b = sum(1 for w in BULL_WORDS if w in t)
+        r = sum(1 for w in BEAR_WORDS if w in t)
+        if b > r:
+            bull += 1
+        elif r > b:
+            bear += 1
+    return (bull - bear) / (bull + bear + 1), bull, bear
+
+
+def _fetch_guba_sentiment() -> list[dict]:
+    """抓人气榜 Top100 股的东财股吧帖子标题, 词典法聚合散户情绪。
+
+    返回 [{'symbol','name','sentiment_score','bull_count','bear_count','post_count'}]。
+    只覆盖人气榜 Top100 (热度最高的股, 也是舆情因子最需要区分方向的标的)。
+    """
+    with _HOT_LOCK:
+        hot = list(_HOT_CACHE.get("rows") or [])
+    if not hot:
+        hot = _fetch_hot_rank()
+
+    rows: list[dict] = []
+    for it in hot[:100]:
+        sym = str(it.get("symbol") or "")
+        code = sym.split(".")[0]
+        if not code:
+            continue
+        url = f"https://guba.eastmoney.com/list,{code}.html"
+        try:
+            r = _requests_mod.get(
+                url, headers={**HEADERS, "Referer": "https://guba.eastmoney.com/"}, timeout=6
+            )
+            if r.status_code != 200:
+                continue
+            titles = re.findall(r'"post_title":"([^"]*)"', r.text)[:30]
+        except _requests_exc:  # noqa: BLE001
+            continue
+        if not titles:
+            continue
+        score, bull, bear = _guba_sentiment_of(titles)
+        rows.append({
+            "symbol": sym,
+            "name": it.get("name"),
+            "sentiment_score": round(score, 4),
+            "bull_count": bull,
+            "bear_count": bear,
+            "post_count": len(titles),
+        })
+    return rows
+
+
+@app.get("/guba_sentiment")
+def guba_sentiment(refresh: bool = False) -> dict:
+    """东财股吧散户情绪 (投研舆情因子情绪方向子项, 词典法)。
+
+    输出行: symbol / name / sentiment_score(-1~1, 正=偏多 负=偏空)
+    / bull_count(看多帖数) / bear_count(看空帖数) / post_count(采样帖数)。
+    覆盖人气榜 Top100。缓存 2 小时。
+    """
+    with _GUBAT_LOCK:
+        if not refresh and _GUBAT_CACHE["rows"] and \
+                time.time() - _GUBAT_CACHE["last_ok"] < GUBAT_TTL:
+            return {"data": _GUBAT_CACHE["rows"]}
+    try:
+        rows = _fetch_guba_sentiment()
+    except Exception as e:  # noqa: BLE001
+        log.warning("guba_sentiment fetch fail: %s", e)
+        rows = []
+    if rows:
+        with _GUBAT_LOCK:
+            _GUBAT_CACHE["rows"] = rows
+            _GUBAT_CACHE["last_ok"] = time.time()
+        log.info("guba_sentiment: %d stocks", len(rows))
+        return {"data": rows}
+    with _GUBAT_LOCK:
+        if _GUBAT_CACHE["rows"]:
+            return {"data": _GUBAT_CACHE["rows"], "stale": True}
+    return {"data": [], "error": "股吧情绪接口失败"}
 
 
 @app.on_event("startup")

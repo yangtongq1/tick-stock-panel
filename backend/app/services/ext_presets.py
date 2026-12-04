@@ -58,12 +58,13 @@ _SEED_MARKER = ".builtin_presets_seeded"
 # v4 = 2026-11-23 外围行情 (ext_global: 指数/汇率/能源/贵金属/LME)。
 # v5 = 2026-12-04 舆情 (ext_hot_rank 人气榜 / ext_research_report 研报评级)。
 _SEED_BATCH_MARKER = ".builtin_presets_batch"
-_SEED_BATCH_VERSION = 5
+_SEED_BATCH_VERSION = 6
 _SEED_BATCH_MEMBERS = {
     2: ("ext_zt_pool", "ext_zb_pool", "ext_dt_pool"),
     3: ("ext_fund_flow", "ext_fund_flow_board"),
     4: ("ext_global",),
     5: ("ext_hot_rank", "ext_research_report"),
+    6: ("ext_guba_sentiment",),
 }
 
 
@@ -376,6 +377,7 @@ def _hot_rank_preset() -> ExtConfig:
             ExtField("rank", "int", "人气排名 (1=最热)"),
             ExtField("rank_change", "int", "较昨日排名变化 (正=上升)"),
             ExtField("rank_change_hist", "int", "较长周期排名变化 (正=上升)"),
+            ExtField("change_pct", "float", "当日涨跌幅 (判断热度方向)"),
         ],
         description="东方财富人气榜 Top100 (经本地 aksource 聚合; 关注度舆情因子)",
         symbol_map={"type": "mapped", "col": "symbol"},
@@ -430,11 +432,46 @@ def _research_report_preset() -> ExtConfig:
     )
 
 
+def _guba_sentiment_preset() -> ExtConfig:
+    """股吧散户情绪 (东财股吧帖子标题, 经本地 aksource /guba_sentiment) — snapshot。
+
+    词典法多空分类, 覆盖人气榜 Top100 中抓取成功的标的 (约 50-90 只),
+    输出 sentiment_score(-1~1, 正=偏多 负=偏空)。投研舆情因子的「情绪方向」子项。
+    """
+    return ExtConfig(
+        id="ext_guba_sentiment",
+        label="股吧情绪",
+        mode="snapshot",
+        fields=[
+            ExtField("symbol", "string", "标的代码"),
+            ExtField("code", "string", "代码"),
+            ExtField("name", "string", "股票简称"),
+            ExtField("sentiment_score", "float", "情绪分 (-1~1, 正=偏多 负=偏空)"),
+            ExtField("bull_count", "int", "看多帖数"),
+            ExtField("bear_count", "int", "看空帖数"),
+            ExtField("post_count", "int", "采样帖数"),
+        ],
+        description="东方财富股吧散户情绪 (经本地 aksource 词典法聚合; 情绪方向舆情因子)",
+        symbol_map={"type": "mapped", "col": "symbol"},
+        code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
+        pull=PullConfig(
+            url="http://127.0.0.1:3021/guba_sentiment",
+            method="GET",
+            response_path="data",
+            field_map={},
+            auth={"type": "none"},
+            timeout_seconds=180,
+            schedule_minutes=120,
+            enabled=True,
+        ),
+    )
+
+
 def _presets() -> list[ExtConfig]:
     return [_concept_preset(), _industry_preset(), _fund_flow_preset(), _fund_flow_board_preset()] + [
         _zt_pool_preset(pool, cid, label, extra)
         for pool, cid, label, extra in _ZT_POOLS_DEF
-    ] + [_global_market_preset(), _hot_rank_preset(), _research_report_preset()]
+    ] + [_global_market_preset(), _hot_rank_preset(), _research_report_preset(), _guba_sentiment_preset()]
 
 
 def get_preset(config_id: str) -> ExtConfig | None:

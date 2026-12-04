@@ -35,7 +35,7 @@ function pctColor(v: number | null | undefined) {
   return 'text-muted'
 }
 
-const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_流动性' | '_score_技术'>; label: string }[] = [
+const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_流动性' | '_score_技术' | '_score_舆情'>; label: string }[] = [
   { key: '_score_动量', label: '动量' },
   { key: '_score_质量', label: '质量' },
   { key: '_score_成长', label: '成长' },
@@ -44,6 +44,7 @@ const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_�
   { key: '_score_低波动', label: '低波动' },
   { key: '_score_流动性', label: '流动性' },
   { key: '_score_技术', label: '技术' },
+  { key: '_score_舆情', label: '舆情' },
 ]
 
 function NavChart({ data }: { data: FactorRankPerformance }) {
@@ -138,7 +139,7 @@ export function FactorRank() {
     <div className="flex min-h-full flex-col gap-4 p-4 md:p-6">
       <PageHeader
         title="量化投研排名"
-        subtitle="多因子综合评分 · 8 风格因子加权（动量/质量/成长/价值/规模/低波动/流动性/技术）"
+        subtitle="多因子综合评分 · 9 风格因子加权（动量/质量/成长/价值/规模/低波动/流动性/技术/舆情）"
         titleExtra={data?.data_date ? (
           <span className="rounded-md bg-info/10 px-2 py-0.5 text-[10px] text-info">{data.data_date}</span>
         ) : undefined}
@@ -302,7 +303,7 @@ export function FactorRank() {
       </div>
 
       <p className="text-[10px] text-muted">
-        综合得分 = 6 风格因子加权（动量 20% / 质量 20% / 成长 20% / 价值 15% / 低波动 15% / 流动性 10%），风格内因子等权、截面 z 分标准化。点击任意一行可查看个股日K与成交详情。
+        综合得分 = 9 风格因子加权（含舆情，权重见上方「风格权重」或切换预设方案），风格内因子等权、截面 z 分标准化。舆情因子来自人气榜与研报评级，覆盖率有限、缺失填中性。点击任意一行可查看个股日K与成交详情。
       </p>
 
       <StockPreviewDialog

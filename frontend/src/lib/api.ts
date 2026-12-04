@@ -379,6 +379,7 @@ export interface FactorRankRow {
   _score_低波动: number | null
   _score_流动性: number | null
   _score_技术: number | null
+  _score_舆情: number | null
 }
 
 export interface FactorRankPerformance {
