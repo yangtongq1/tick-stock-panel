@@ -398,6 +398,35 @@ export interface FactorRankPerformance {
   preset: string
 }
 
+/** 滚动 IC 稳定性诊断 — 单段明细 */
+export interface FactorRankICRollingPeriod {
+  period: string
+  style: string
+  ic_mean: number
+  ic_pos: number
+  obs: number
+}
+
+/** 滚动 IC 稳定性诊断 — 每因子汇总判定 */
+export interface FactorRankICRollingSummary {
+  style: string
+  periods: number
+  pos_periods: number
+  pos_ratio: number | null
+  hit_periods: number
+  hit_ratio: number | null
+  verdict: string
+}
+
+export interface FactorRankICRolling {
+  days: number
+  freq: string
+  periods: FactorRankICRollingPeriod[]
+  summary: FactorRankICRollingSummary[]
+  preset: string
+  note?: string
+}
+
 export type WatchlistGroupColor =
   | 'sky'
   | 'blue'
@@ -3580,6 +3609,11 @@ export const api = {
   factorRankPerformance: (days = 120, longPct = 0.1, preset?: string) =>
     request<FactorRankPerformance>(
       `/api/factor-rank/performance?days=${days}&long_pct=${longPct}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
+      { timeoutMs: 180000 },
+    ),
+  factorRankICRolling: (days = 250, freq: 'month' | 'quarter' = 'month', preset?: string) =>
+    request<FactorRankICRolling>(
+      `/api/factor-rank/ic/rolling?days=${days}&freq=${freq}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
       { timeoutMs: 180000 },
     ),
 

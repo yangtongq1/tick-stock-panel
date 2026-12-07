@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RefreshCw, Filter } from 'lucide-react'
 import * as echarts from 'echarts'
-import { api, type FactorRankRow, type FactorRankPerformance } from '@/lib/api'
+import { api, type FactorRankRow, type FactorRankPerformance, type FactorRankICRolling } from '@/lib/api'
 import { PageHeader } from '@/components/PageHeader'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { useChartTheme } from '@/lib/theme'
@@ -102,6 +102,99 @@ function NavChart({ data }: { data: FactorRankPerformance }) {
   return <div ref={ref} className="h-56 w-full" />
 }
 
+// 判定 → 文案颜色（信号质量语义：正向可信=绿、反向=红、噪声=灰）
+function verdictColor(v: string) {
+  if (v === '稳定正信号') return 'text-emerald-500'
+  if (v === '弱正信号') return 'text-emerald-400'
+  if (v === '稳定负信号') return 'text-red-500'
+  if (v === '弱负信号') return 'text-red-400'
+  return 'text-muted'
+}
+
+// 一致性/命中率 → 进度条颜色（>0.6 正向、<0.4 反向、中间灰）
+function ratioColor(r: number | null | undefined) {
+  if (r == null || Number.isNaN(Number(r))) return '#6b7280'
+  if (r > 0.6) return '#10b981'
+  if (r < 0.4) return '#ef4444'
+  return '#6b7280'
+}
+
+function StabilityPanel({ data, loading }: { data?: FactorRankICRolling; loading: boolean }) {
+  const summary = data?.summary ?? []
+
+  if (loading) {
+    return (
+      <div className="rounded-lg border border-border bg-base p-4">
+        <div className="text-xs text-secondary">因子稳定性诊断</div>
+        <div className="mt-3 grid h-24 place-items-center text-sm text-muted">计算中…</div>
+      </div>
+    )
+  }
+
+  if (!data || summary.length === 0) {
+    return (
+      <div className="rounded-lg border border-border bg-base p-4">
+        <div className="text-xs text-secondary">因子稳定性诊断</div>
+        <div className="mt-3 grid h-24 place-items-center text-sm text-muted">暂无稳定性数据</div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="rounded-lg border border-border bg-base p-4">
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="text-xs text-secondary">
+          因子稳定性诊断（滚动 IC）
+          <span className="ml-2 text-[10px] text-muted">
+            {data.days} 交易日 / {data.freq === 'month' ? '按月' : '按季度'}切片 · 方向一致 = IC&gt;0 段占比 · 命中稳定 = 段内命中率&gt;0.5 段占比
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-3 grid grid-cols-[64px_1fr_1fr_88px] items-center gap-x-3 gap-y-2 text-[11px]">
+        {/* 表头 */}
+        <div className="text-muted">因子</div>
+        <div className="text-muted">方向一致</div>
+        <div className="text-muted">命中稳定</div>
+        <div className="text-right text-muted">判定</div>
+
+        {summary.map(s => (
+          <Fragment key={s.style}>
+            <div className="text-secondary">{s.style}</div>
+            <div className="flex items-center gap-2">
+              <div className="h-1.5 w-full min-w-0 flex-1 overflow-hidden rounded-full bg-secondary/10">
+                <div
+                  className="h-1.5 rounded-full"
+                  style={{ width: `${((s.pos_ratio ?? 0) * 100).toFixed(0)}%`, backgroundColor: ratioColor(s.pos_ratio) }}
+                />
+              </div>
+              <span className="w-12 shrink-0 text-right font-mono text-[10px] text-muted">
+                {s.pos_ratio == null ? '--' : `${(s.pos_ratio * 100).toFixed(0)}%`}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="h-1.5 w-full min-w-0 flex-1 overflow-hidden rounded-full bg-secondary/10">
+                <div
+                  className="h-1.5 rounded-full"
+                  style={{ width: `${((s.hit_ratio ?? 0) * 100).toFixed(0)}%`, backgroundColor: ratioColor(s.hit_ratio) }}
+                />
+              </div>
+              <span className="w-12 shrink-0 text-right font-mono text-[10px] text-muted">
+                {s.hit_ratio == null ? '--' : `${(s.hit_ratio * 100).toFixed(0)}%`}
+              </span>
+            </div>
+            <div className={cn('text-right font-medium', verdictColor(s.verdict))}>{s.verdict}</div>
+          </Fragment>
+        ))}
+      </div>
+
+      <p className="mt-3 text-[10px] text-muted">
+        两者都高才视为稳定信号。方向一致反映因子收益方向是否跨时段恒定，命中稳定反映段内胜率是否可靠；仅单窗口 IC 高但分段漂移的因子（如低波动）会被判为噪声，不据此提权。
+      </p>
+    </div>
+  )
+}
+
 export function FactorRank() {
   const [industry, setIndustry] = useState<string>('')
   const [limit, setLimit] = useState(100)
@@ -127,6 +220,12 @@ export function FactorRank() {
   const { data: perf } = useQuery({
     queryKey: ['factor-rank-performance', preset],
     queryFn: () => api.factorRankPerformance(120, 0.1, preset || undefined),
+    staleTime: 10 * 60 * 1000,
+  })
+
+  const { data: icRolling, isLoading: icRollingLoading } = useQuery({
+    queryKey: ['factor-rank-ic-rolling', preset],
+    queryFn: () => api.factorRankICRolling(250, 'month', preset || undefined),
     staleTime: 10 * 60 * 1000,
   })
 
@@ -194,6 +293,9 @@ export function FactorRank() {
           ))}
         </div>
       )}
+
+      {/* 因子稳定性诊断 */}
+      <StabilityPanel data={icRolling} loading={icRollingLoading} />
 
       {/* 筛选条 */}
       <div className="flex flex-wrap items-center gap-3">
