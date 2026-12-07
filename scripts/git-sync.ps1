@@ -70,11 +70,6 @@ if ($staged.Count -eq 0) {
     }
 }
 
-# Get github.com credentials (non-interactive, from credential manager cache)
-$credOut = "protocol=https`nhost=github.com`n`n" | git credential fill 2>$null
-$user = ($credOut | Where-Object { $_ -like "username=*" } | Select-Object -First 1) -replace "username=", ""
-$pass = ($credOut | Where-Object { $_ -like "password=*" } | Select-Object -First 1) -replace "password=", ""
-
 $Proxy = Resolve-Proxy
 if ($Proxy) { Write-Log "proxy detected: $Proxy" } else { Write-Log "no proxy detected" }
 
@@ -92,15 +87,13 @@ for ($i = 1; $i -le 3; $i++) {
     Start-Sleep -Seconds 3
 }
 
-# Channel 2: github.com direct via proxy + credential (fallback for large pushes)
-if (-not $ok -and $Proxy -and $user -and $pass) {
+# Channel 2: github.com direct via proxy + credential.helper (fallback for large pushes)
+# Do NOT embed user:pass in URL (password special chars break it); use credential.helper=manager instead
+if (-not $ok -and $Proxy) {
     git config --global --unset url."https://ghfast.top/https://github.com/".insteadOf 2>$null
-    $env:HTTPS_PROXY = $Proxy
-    $env:HTTP_PROXY = $Proxy
-    $env:NO_PROXY = ""
-    $pushUrl = "https://${user}:${pass}@github.com/yangtongq1/tick-stock-panel.git"
+    $pushUrl = "https://github.com/yangtongq1/tick-stock-panel.git"
     for ($i = 1; $i -le 3; $i++) {
-        git push $pushUrl main 2>$null | Out-Null
+        git -c http.proxy=$Proxy -c https.proxy=$Proxy -c credential.helper=manager push $pushUrl main 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) { Write-Log "push OK via proxy (attempt $i)"; $ok = $true; break }
         Start-Sleep -Seconds 3
     }
