@@ -145,6 +145,33 @@ def _load_industry_map(engine) -> pl.DataFrame:
     ).unique(subset=["symbol"], keep="last")
 
 
+def _load_concept_map(engine) -> pl.DataFrame:
+    """读同花顺概念归属（ext_gn_ths），返回 symbol -> concept 两列长表（一只股票多概念多行）。
+
+    「所属概念」为分号分隔字符串，拆成多行便于按概念过滤；剔除空概念。
+    """
+    repo = getattr(engine, "repo", None)
+    data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
+    if data_dir is None:
+        return pl.DataFrame()
+    path = data_dir / "ext_data" / "ext_gn_ths" / "part.parquet"
+    if not path.exists():
+        return pl.DataFrame()
+    df = pl.read_parquet(path)
+    if "symbol" not in df.columns or "所属概念" not in df.columns:
+        return pl.DataFrame()
+    return (
+        df.select([pl.col("symbol"), pl.col("所属概念")])
+        .filter(pl.col("所属概念").is_not_null())
+        .with_columns(pl.col("所属概念").str.split(";").alias("_concepts"))
+        .explode("_concepts")
+        .with_columns(pl.col("_concepts").str.strip_chars().alias("concept"))
+        .filter(pl.col("concept") != "")
+        .select(["symbol", "concept"])
+        .unique(subset=["symbol", "concept"])
+    )
+
+
 def _load_name_map(engine) -> pl.DataFrame:
     """读 instruments 股票名称与归属，返回 symbol/name/_is_bj/_is_st 列。"""
     repo = getattr(engine, "repo", None)
@@ -356,6 +383,7 @@ def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFram
 def factor_rank(
     request: Request,
     industry: str | None = Query(default=None, description="行业过滤（同花顺行业名）"),
+    concept: str | None = Query(default=None, description="概念过滤（同花顺概念名）"),
     limit: int = Query(default=100, ge=1, le=6000),
     preset: str | None = Query(default=None, description="权重方案（见 /presets）"),
 ):
@@ -371,6 +399,18 @@ def factor_rank(
 
     if industry:
         cross = cross.filter(pl.col("industry") == industry)
+    if concept:
+        concept_map = _load_concept_map(_get_engine(request))
+        if not concept_map.is_empty():
+            symbols = (
+                concept_map.filter(pl.col("concept") == concept)
+                .get_column("symbol")
+                .unique()
+            )
+            cross = cross.filter(pl.col("symbol").is_in(symbols))
+
+    # 过滤后总数（未截断），供前端展示真实股票池大小；rows 仍按 limit 截断
+    total = cross.height
 
     style_names = [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE]
     cols = [
@@ -382,7 +422,7 @@ def factor_rank(
     ]
     rows = cross.head(limit).select(cols).to_dicts()
     return {
-        "data_date": data_date, "count": len(rows), "rows": rows,
+        "data_date": data_date, "count": total, "rows": rows,
         "weights": weights, "preset": preset or DEFAULT_PRESET,
     }
 
@@ -408,6 +448,22 @@ def list_industries(request: Request):
         .to_list()
     )
     return {"industries": industries}
+
+
+@router.get("/concepts")
+def list_concepts(request: Request):
+    """返回有数据的概念列表（按股票数降序，供前端概念下拉）。"""
+    concept_map = _load_concept_map(_get_engine(request))
+    if concept_map.is_empty():
+        return {"concepts": []}
+    concepts = (
+        concept_map.group_by("concept")
+        .len()
+        .sort("len", descending=True)
+        .get_column("concept")
+        .to_list()
+    )
+    return {"concepts": concepts}
 
 
 @router.get("/performance")

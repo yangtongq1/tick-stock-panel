@@ -538,6 +538,9 @@ function LiveFitPanel({ preset }: { preset: string }) {
 
 export function FactorRank() {
   const [industry, setIndustry] = useState<string>('')
+  const [concept, setConcept] = useState<string>('')
+  const [conceptQuery, setConceptQuery] = useState<string>('')
+  const [conceptOpen, setConceptOpen] = useState(false)
   const [limit, setLimit] = useState(100)
   const [preset, setPreset] = useState<string>('')
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
@@ -548,14 +551,20 @@ export function FactorRank() {
     queryFn: api.factorRankIndustries,
   })
 
+  const { data: conceptsData } = useQuery({
+    queryKey: ['factor-rank-concepts'],
+    queryFn: api.factorRankConcepts,
+    staleTime: 10 * 60 * 1000,
+  })
+
   const { data: presetsData } = useQuery({
     queryKey: ['factor-rank-presets'],
     queryFn: api.factorRankPresets,
   })
 
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['factor-rank', industry, limit, preset],
-    queryFn: () => api.factorRank(industry || undefined, limit, preset || undefined),
+    queryKey: ['factor-rank', industry, concept, limit, preset],
+    queryFn: () => api.factorRank(industry || undefined, concept || undefined, limit, preset || undefined),
   })
 
   const { data: perf } = useQuery({
@@ -572,6 +581,12 @@ export function FactorRank() {
 
   const industries = useMemo(() => industriesData?.industries ?? [], [industriesData])
   const presets = useMemo(() => Object.keys(presetsData?.presets ?? {}), [presetsData])
+  const concepts = useMemo(() => {
+    const all = conceptsData?.concepts ?? []
+    const q = conceptQuery.trim()
+    if (!q) return all
+    return all.filter(c => c.includes(q))
+  }, [conceptsData, conceptQuery])
   const rows = data?.rows ?? []
   const m = perf?.metrics
 
@@ -669,6 +684,49 @@ export function FactorRank() {
             ))}
           </select>
         </div>
+        <div className="relative flex items-center gap-2">
+          <span className="text-xs text-muted">概念</span>
+          <button
+            onClick={() => setConceptOpen(o => !o)}
+            className="flex min-w-[120px] items-center justify-between gap-1 rounded-md border border-border bg-base px-2 py-1.5 text-xs text-foreground"
+          >
+            <span className={concept ? 'text-foreground' : 'text-muted'}>{concept || '全部概念'}</span>
+            <span className="text-[10px] text-muted">{conceptOpen ? '▲' : '▼'}</span>
+          </button>
+          {conceptOpen && (
+            <div className="absolute left-[44px] top-full z-20 mt-1 w-60 overflow-hidden rounded-md border border-border bg-base shadow-lg">
+              <div className="border-b border-border p-1.5">
+                <input
+                  autoFocus
+                  value={conceptQuery}
+                  onChange={e => setConceptQuery(e.target.value)}
+                  placeholder="搜索概念（如 算力 / 人工智能 / 半导体）"
+                  className="w-full rounded border border-border bg-base px-2 py-1 text-xs text-foreground placeholder:text-muted focus:outline-none"
+                />
+              </div>
+              <div className="max-h-56 overflow-y-auto">
+                <button
+                  onClick={() => { setConcept(''); setConceptQuery(''); setConceptOpen(false) }}
+                  className={cn('block w-full px-3 py-1.5 text-left text-xs hover:bg-secondary/5', !concept ? 'text-primary' : 'text-secondary')}
+                >
+                  全部概念
+                </button>
+                {concepts.map(c => (
+                  <button
+                    key={c}
+                    onClick={() => { setConcept(c); setConceptQuery(''); setConceptOpen(false) }}
+                    className={cn('block w-full px-3 py-1.5 text-left text-xs hover:bg-secondary/5', concept === c ? 'text-primary' : 'text-secondary')}
+                  >
+                    {c}
+                  </button>
+                ))}
+                {concepts.length === 0 && (
+                  <div className="px-3 py-2 text-xs text-muted">无匹配概念</div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted">Top</span>
           <select
@@ -676,7 +734,7 @@ export function FactorRank() {
             onChange={e => setLimit(Number(e.target.value))}
             className="rounded-md border border-border bg-base px-2 py-1.5 text-xs text-foreground"
           >
-            {[50, 100, 200, 300, 500].map(n => (
+            {[50, 100, 200, 300, 500, 1000].map(n => (
               <option key={n} value={n}>{n}</option>
             ))}
           </select>
@@ -692,7 +750,7 @@ export function FactorRank() {
           <div className="grid h-64 place-items-center text-sm text-muted">加载中…</div>
         ) : rows.length === 0 ? (
           <div className="grid h-64 place-items-center text-sm text-muted">
-            {industry ? `「${industry}」暂无数据` : '暂无数据'}
+            {concept ? `「${concept}」暂无数据` : industry ? `「${industry}」暂无数据` : '暂无数据'}
           </div>
         ) : (
           <table className="w-full text-xs">

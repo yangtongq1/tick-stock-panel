@@ -3661,13 +3661,15 @@ export const api = {
       method: 'POST',
     }),
 
-  factorRank: (industry?: string, limit = 100, preset?: string) =>
+  factorRank: (industry?: string, concept?: string, limit = 100, preset?: string) =>
     request<{ data_date: string; count: number; rows: FactorRankRow[]; weights: Record<string, number>; preset: string }>(
-      `/api/factor-rank/rank?limit=${limit}${industry ? `&industry=${encodeURIComponent(industry)}` : ''}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
+      `/api/factor-rank/rank?limit=${limit}${industry ? `&industry=${encodeURIComponent(industry)}` : ''}${concept ? `&concept=${encodeURIComponent(concept)}` : ''}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
       { timeoutMs: 180000 },
     ),
   factorRankIndustries: () =>
     request<{ industries: string[] }>('/api/factor-rank/industries'),
+  factorRankConcepts: () =>
+    request<{ concepts: string[] }>('/api/factor-rank/concepts'),
   factorRankPresets: () =>
     request<{ presets: Record<string, Record<string, number>>; default: string; styles: string[] }>('/api/factor-rank/presets'),
   factorRankPerformance: (days = 120, longPct = 0.1, preset?: string) =>
