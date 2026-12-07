@@ -209,14 +209,46 @@ const LIVE_TIMELINES: FactorRankLiveTimeline[] = [
 
 const LIVE_COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899']
 
-function LiveChart({ results }: { results: FactorRankLiveReplayResult[] }) {
+function LiveChart({ results, mode = 'long' }: { results: FactorRankLiveReplayResult[]; mode?: 'long' | 'hedged' }) {
   const ref = useRef<HTMLDivElement>(null)
   const t = useChartTheme()
 
   useEffect(() => {
-    if (!ref.current || results.length === 0 || !results[0].nav.length) return
+    if (!ref.current || results.length === 0) return
+    const firstNav = mode === 'hedged' ? results[0].hedged.nav : results[0].nav
+    if (!firstNav.length) return
     const chart = echarts.init(ref.current)
-    const dates = results[0].nav.map(p => p.date.slice(5))
+    const dates = firstNav.map(p => p.date.slice(5))
+    const series: any[] = results.map((r, i) => {
+      const nav = mode === 'hedged' ? r.hedged.nav : r.nav
+      return {
+        name: r.label,
+        type: 'line',
+        data: nav.map(p => p.value),
+        showSymbol: false,
+        lineStyle: { width: 1.8, color: LIVE_COLORS[i % LIVE_COLORS.length] },
+        itemStyle: { color: LIVE_COLORS[i % LIVE_COLORS.length] },
+      }
+    })
+    if (mode === 'long') {
+      series.push({
+        name: '市场基准',
+        type: 'line',
+        data: results[0].benchmark.map(p => p.value),
+        showSymbol: false,
+        lineStyle: { width: 1.2, color: t.text, type: 'dashed' },
+        itemStyle: { color: t.text },
+      })
+    } else {
+      series.push({
+        name: '零超额(1.0)',
+        type: 'line',
+        data: firstNav.map(() => 1.0),
+        showSymbol: false,
+        lineStyle: { width: 1.2, color: t.text, type: 'dashed' },
+        itemStyle: { color: t.text },
+      })
+    }
     chart.setOption({
       backgroundColor: 'transparent',
       grid: { left: 46, right: 12, top: 34, bottom: 24 },
@@ -234,24 +266,7 @@ function LiveChart({ results }: { results: FactorRankLiveReplayResult[] }) {
         splitLine: { lineStyle: { color: t.grid } },
         axisLabel: { color: t.text, fontSize: 10 },
       },
-      series: [
-        ...results.map((r, i) => ({
-          name: r.label,
-          type: 'line',
-          data: r.nav.map(p => p.value),
-          showSymbol: false,
-          lineStyle: { width: 1.8, color: LIVE_COLORS[i % LIVE_COLORS.length] },
-          itemStyle: { color: LIVE_COLORS[i % LIVE_COLORS.length] },
-        })),
-        {
-          name: '市场基准',
-          type: 'line',
-          data: results[0].benchmark.map(p => p.value),
-          showSymbol: false,
-          lineStyle: { width: 1.2, color: t.text, type: 'dashed' },
-          itemStyle: { color: t.text },
-        },
-      ],
+      series,
     })
     const onResize = () => chart.resize()
     window.addEventListener('resize', onResize)
@@ -259,7 +274,7 @@ function LiveChart({ results }: { results: FactorRankLiveReplayResult[] }) {
       window.removeEventListener('resize', onResize)
       chart.dispose()
     }
-  }, [results, t])
+  }, [results, t, mode])
 
   return <div ref={ref} className="h-64 w-full" />
 }
@@ -272,6 +287,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
   const [holding, setHolding] = useState(0)
   const [sizeValue, setSizeValue] = useState(50_000)
   const [tradeTimeline, setTradeTimeline] = useState(0)
+  const [hedgeMode, setHedgeMode] = useState<'long' | 'hedged'>('long')
 
   const replay = useMutation({
     mutationFn: () => api.factorRankLiveReplay({
@@ -356,10 +372,26 @@ function LiveFitPanel({ preset }: { preset: string }) {
       {/* 回放结果：多时间线对比 */}
       {replayData && replayData.results.length > 0 && (
         <div className="mt-4">
-          <div className="mb-2 text-[11px] text-muted">
-            归一化净值对比（起点=1，共 {replayData.results[0].metrics.days} 交易日，top {replayData.top_n}）
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] text-muted">
+              归一化净值对比（起点=1，共 {replayData.results[0].metrics.days} 交易日，top {replayData.top_n}）
+            </div>
+            <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5">
+              <button
+                onClick={() => setHedgeMode('long')}
+                className={cn('rounded px-2 py-0.5 text-[11px]', hedgeMode === 'long' ? 'bg-primary text-primary-foreground' : 'text-muted hover:text-foreground')}
+              >
+                纯多头
+              </button>
+              <button
+                onClick={() => setHedgeMode('hedged')}
+                className={cn('rounded px-2 py-0.5 text-[11px]', hedgeMode === 'hedged' ? 'bg-primary text-primary-foreground' : 'text-muted hover:text-foreground')}
+              >
+                市场中性(对冲后)
+              </button>
+            </div>
           </div>
-          <LiveChart results={replayData.results} />
+          <LiveChart results={replayData.results} mode={hedgeMode} />
 
           <div className="mt-3 overflow-x-auto">
             <table className="w-full text-[11px]">
@@ -371,26 +403,42 @@ function LiveFitPanel({ preset }: { preset: string }) {
                   <th className="px-2 py-1.5 text-right font-normal">夏普</th>
                   <th className="px-2 py-1.5 text-right font-normal">最大回撤</th>
                   <th className="px-2 py-1.5 text-right font-normal">胜率</th>
-                  <th className="px-2 py-1.5 text-right font-normal">年换手</th>
-                  <th className="px-2 py-1.5 text-right font-normal">交易数</th>
+                  {hedgeMode === 'long' && (
+                    <>
+                      <th className="px-2 py-1.5 text-right font-normal">年换手</th>
+                      <th className="px-2 py-1.5 text-right font-normal">交易数</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {replayData.results.map(r => (
-                  <tr key={r.label} className="border-b border-border/50">
-                    <td className="px-2 py-1.5 text-secondary">{r.label}</td>
-                    <td className={cn('px-2 py-1.5 text-right font-mono', pctColor(r.metrics.total_return))}>{fmtPct(r.metrics.total_return * 100)}</td>
-                    <td className={cn('px-2 py-1.5 text-right font-mono', pctColor(r.metrics.annual_return))}>{fmtPct(r.metrics.annual_return * 100)}</td>
-                    <td className={cn('px-2 py-1.5 text-right font-mono', scoreColor(r.metrics.sharpe))}>{r.metrics.sharpe.toFixed(2)}</td>
-                    <td className="px-2 py-1.5 text-right font-mono text-red-500">{fmtPct(r.metrics.max_drawdown * 100)}</td>
-                    <td className="px-2 py-1.5 text-right font-mono text-secondary">{fmtPct(r.metrics.win_rate * 100, 1)}</td>
-                    <td className="px-2 py-1.5 text-right font-mono text-secondary">{r.metrics.turnover_annual.toFixed(1)}x</td>
-                    <td className="px-2 py-1.5 text-right font-mono text-secondary">{r.trade_count}</td>
-                  </tr>
-                ))}
+                {replayData.results.map(r => {
+                  const mm = hedgeMode === 'hedged' ? r.hedged.metrics : r.metrics
+                  return (
+                    <tr key={r.label} className="border-b border-border/50">
+                      <td className="px-2 py-1.5 text-secondary">{r.label}</td>
+                      <td className={cn('px-2 py-1.5 text-right font-mono', pctColor(mm.total_return))}>{fmtPct(mm.total_return * 100)}</td>
+                      <td className={cn('px-2 py-1.5 text-right font-mono', pctColor(mm.annual_return))}>{fmtPct(mm.annual_return * 100)}</td>
+                      <td className={cn('px-2 py-1.5 text-right font-mono', scoreColor(mm.sharpe))}>{mm.sharpe.toFixed(2)}</td>
+                      <td className="px-2 py-1.5 text-right font-mono text-red-500">{fmtPct(mm.max_drawdown * 100)}</td>
+                      <td className="px-2 py-1.5 text-right font-mono text-secondary">{fmtPct(mm.win_rate * 100, 1)}</td>
+                      {hedgeMode === 'long' && (
+                        <>
+                          <td className="px-2 py-1.5 text-right font-mono text-secondary">{r.metrics.turnover_annual.toFixed(1)}x</td>
+                          <td className="px-2 py-1.5 text-right font-mono text-secondary">{r.trade_count}</td>
+                        </>
+                      )}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
+          {hedgeMode === 'hedged' && (
+            <p className="mt-2 text-[10px] text-muted">
+              市场中性口径：对冲后日收益 = 纯多头日收益 − 全市场等权日收益（beta 代理，非真实股指期货）。净值 &gt;1.0 表示有正超额 alpha。
+            </p>
+          )}
           {/* 买卖成交记录明细 */}
           {replayData.results.length > 0 && (
             <div className="mt-4 border-t border-border/50 pt-3">

@@ -252,6 +252,46 @@ def replay_long(
     }
 
 
+def hedge_series(
+    nav_series: list[dict],
+    benchmark_series: list[dict],
+    *,
+    beta: float = 1.0,
+    label: str = "市场中性(对冲后)",
+) -> dict[str, Any]:
+    """市场中性合成净值: 对冲后日收益 = 多头日收益 − beta × 市场日收益。
+
+    把「纯多头绝对收益」折算成「对冲掉市场 beta 后的超额收益(alpha 代理)」。
+    市场代理默认用 benchmark_series(全市场等权), 等价于做空等额市场组合;
+    A 股无个股做空, 真实落地需股指期货(IC/IM)替代, 此处为 beta 代理口径。
+    返回 {label, nav, metrics}。
+    """
+    if not nav_series or len(nav_series) < 2:
+        return {"label": label, "nav": [], "metrics": {}}
+    nv = np.array([x["value"] for x in nav_series], dtype=float)
+    bm = np.array([x["value"] for x in benchmark_series], dtype=float)
+    n = min(len(nv), len(bm))
+    nv, bm = nv[:n], bm[:n]
+    dates = [x["date"] for x in nav_series[:n]]
+
+    lr = np.diff(nv) / nv[:-1]           # 多头日收益
+    mr = np.diff(bm) / bm[:-1]           # 市场日收益
+    h = lr - beta * mr                   # 对冲后日收益 (超额)
+    hnav = np.concatenate([[1.0], np.cumprod(1.0 + h)])
+
+    nav = [{"date": d, "value": round(float(v), 6)} for d, v in zip(dates, hnav)]
+    metrics: dict[str, Any] = {"days": int(len(h)), "beta": beta}
+    metrics["total_return"] = round(float(hnav[-1] - 1.0), 4)
+    metrics["annual_return"] = round(float(hnav[-1] ** (252.0 / max(len(h), 1)) - 1.0), 4)
+    mu = float(np.mean(h))
+    sd = float(np.std(h, ddof=1))
+    metrics["sharpe"] = round(float(mu / sd * np.sqrt(252.0)), 4) if sd > 1e-12 else 0.0
+    metrics["win_rate"] = round(float((h > 0).mean()), 4)
+    peak = np.maximum.accumulate(hnav)
+    metrics["max_drawdown"] = round(float(((hnav - peak) / peak).min()), 4)
+    return {"label": label, "nav": nav, "metrics": metrics}
+
+
 # ── 向前实时模拟盘: 配置读写 + 定期调仓 ──────────────────────────────────
 from datetime import datetime  # noqa: E402
 

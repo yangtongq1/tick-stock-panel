@@ -445,6 +445,21 @@ export interface FactorRankLiveTrade {
   amount: number
 }
 
+/** 实盘拟合 — 市场中性对冲结果 (alpha 的 beta 代理口径) */
+export interface FactorRankLiveHedged {
+  label: string
+  nav: { date: string; value: number }[]
+  metrics: {
+    days: number
+    beta: number
+    total_return: number
+    annual_return: number
+    sharpe: number
+    win_rate: number
+    max_drawdown: number
+  }
+}
+
 /** 实盘拟合 — 单条时间线回放结果 */
 export interface FactorRankLiveReplayResult {
   label: string
@@ -465,6 +480,7 @@ export interface FactorRankLiveReplayResult {
   }
   trade_count: number
   trades: FactorRankLiveTrade[]
+  hedged: FactorRankLiveHedged
 }
 
 /** 实盘拟合 — 历史回放 (多时间线对比) */

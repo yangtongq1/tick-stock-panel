@@ -892,6 +892,7 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
             "metrics": r["metrics"],
             "trade_count": len(trades),
             "trades": trades,
+            "hedged": factor_live.hedge_series(r["nav"], r["benchmark"]),
         })
 
     return {
@@ -900,7 +901,7 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
         "top_n": body.top_n,
         "initial_cash": body.initial_cash,
         "weights": _resolve_weights(body.preset),
-        "note": "纯多头口径: 佣金万2.5/印花税千1(卖)/滑点5bps, T+1开盘成交, 一字涨跌停不可成交; 换仓制(holding=0)每次调仓全换。",
+        "note": "纯多头口径: 佣金万2.5/印花税千1(卖)/滑点5bps, T+1开盘成交, 一字涨跌停不可成交; 换仓制(holding=0)每次调仓全换。hedged=市场中性合成(对冲后日收益=多头−全市场等权), 为 alpha 的 beta 代理口径, 真实落地需股指期货(IC/IM)替代。",
     }
 
 
