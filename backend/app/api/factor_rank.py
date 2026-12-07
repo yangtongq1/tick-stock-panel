@@ -55,7 +55,18 @@ REVERSE_FACTORS = {
 # 多套权重方案（风格间加权、风格内等权；权重和 = 1.0）
 # 舆情为第 9 风格 (覆盖率低, 仅辅助), 初始权重 8%, 从其余风格匀出;
 # 后续由 /ic 端点按各风格 IC/IR 做数据驱动校准 (见任务「权重 IC 回测校准」)。
+# 2026-12-07 对标行业: 新增「行业对标」默认方案 —— 量价 55%(动量+技术+低波动+流动性)
+# + 基本面 35%(成长+质量+价值) + 另类 10%(舆情), 规模因子中性化(权重 0, 不赌小市值)。
+# 行业依据: 私募量价 60-90%/基本面 10-30%/另类 ~10%; 公募指增普遍「成长/质量/价值正暴露,
+# 波动率/流动性/Beta 负暴露, 规模中性化」(国金证券 2026 指增基金经理因子暴露统计)。
+# 滚动 IC 校准(2026-12-07 /ic/rolling days=250 freq=month, 258交易日/14个自然月):
+# 流动性是唯一「稳定正信号」(方向一致 0.86/命中稳定 0.64), 故 10%→15%; 技术/成长全期 IC 弱/负
+# 且分段不稳定, 各匀 3%/2% 出来; 其余维持行业先验, 规模仍中性化。
 WEIGHT_PRESETS: dict[str, dict[str, float]] = {
+    "行业对标": {"动量": 0.18, "技术": 0.12, "低波动": 0.12, "流动性": 0.15, "成长": 0.11, "质量": 0.12, "价值": 0.10, "规模": 0.0, "舆情": 0.10},
+    # 数据校准(2026-12-07 /ic days=120, 258交易日): 按 IC_IR 收缩校准 —— 流动性 IC_IR 0.31 最强(cap 25%),
+    # 动量/低波动次之; 成长 IC_IR -0.06 负(降观察仓), 规模 IC_IR -0.03 负(中性化确认); 质量/价值/技术 IC 弱降权。
+    "数据校准": {"流动性": 0.25, "动量": 0.20, "低波动": 0.12, "质量": 0.09, "价值": 0.09, "技术": 0.08, "成长": 0.07, "规模": 0.0, "舆情": 0.10},
     "均衡": {"动量": 0.14, "质量": 0.14, "成长": 0.14, "价值": 0.14, "规模": 0.09, "低波动": 0.09, "流动性": 0.09, "技术": 0.09, "舆情": 0.08},
     "动量成长": {"动量": 0.23, "成长": 0.23, "质量": 0.09, "价值": 0.09, "规模": 0.05, "低波动": 0.05, "流动性": 0.09, "技术": 0.09, "舆情": 0.08},
     "价值质量": {"质量": 0.23, "价值": 0.23, "成长": 0.09, "动量": 0.09, "规模": 0.09, "低波动": 0.09, "流动性": 0.05, "技术": 0.05, "舆情": 0.08},
@@ -63,7 +74,7 @@ WEIGHT_PRESETS: dict[str, dict[str, float]] = {
     "等权": {**{s: 1.0 / 9 for s, _ in STYLE_FACTORS}, "舆情": 1.0 / 9},
 }
 
-DEFAULT_PRESET = "均衡"
+DEFAULT_PRESET = "行业对标"
 
 
 def _all_factor_names() -> list[str]:
@@ -517,24 +528,14 @@ def factor_performance(
     return {"nav": nav_series, "benchmark": benchmark, "metrics": metrics, "weights": weights, "preset": preset or DEFAULT_PRESET}
 
 
-@router.get("/ic")
-def factor_ic(
-    request: Request,
-    days: int = Query(default=120, ge=30, le=500, description="回看交易日数"),
-    preset: str | None = Query(default=None, description="权重方案（见 /presets，仅用于确定舆情基准权重）"),
-):
-    """因子 IC/IR 诊断：各风格因子得分与下期收益的截面相关性，用于数据驱动校准权重。
+def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl.DataFrame, list[str], dict[str, float]]:
+    """构建逐日截面 IC 面板：返回 (ic, styles, weights)。
 
-    每日截面算 Pearson IC = corr(_score_style, next_ret)，跨日汇总：
-      ic_mean = IC 均值（因子收益期望方向与强度）
-      ic_std  = IC 标准差
-      ic_ir   = ic_mean / ic_std（信息比率，衡量因子稳定性）
-      ic_pos  = IC > 0 的交易日占比
-    舆情因子来自快照表（无历史序列），by_date 下恒 0 → 无法回测，IC 记为 null、权重保持预设值。
+    ic 列为 date + 各风格因子当日截面 Pearson IC。舆情因子来自快照表（无历史序列），
+    by_date 下恒 0 → 其 IC 不在 styles 内（styles 仅含 STYLE_FACTORS 的 8 个可回测因子）。
     """
     from app.api.backtest import _get_engine
     from app.backtest.factor import FactorBacktestService, FactorBatchConfig
-    import numpy as np
 
     today = cn_today()
     start = today - timedelta(days=int(days * 2.5) + 60)
@@ -547,9 +548,8 @@ def factor_ic(
     panel = svc._load_factor_panel(config, names, warmup_bars=60)
 
     styles = [s for s, _ in STYLE_FACTORS]
-    empty = {"days": 0, "factors": [], "suggested_weights": {}, "preset": preset or DEFAULT_PRESET}
     if panel.is_empty() or "close" not in panel.columns:
-        return empty
+        return pl.DataFrame(), styles, _resolve_weights(preset)
 
     panel = panel.sort(["symbol", "date"]).with_columns(
         (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
@@ -574,7 +574,29 @@ def factor_ic(
         [_ic_expr(f"_score_{s}").alias(s) for s in styles]
     ).sort("date").drop_nulls(subset=styles)
 
-    if ic.height < 20:
+    return ic, styles, _resolve_weights(preset)
+
+
+@router.get("/ic")
+def factor_ic(
+    request: Request,
+    days: int = Query(default=120, ge=30, le=500, description="回看交易日数"),
+    preset: str | None = Query(default=None, description="权重方案（见 /presets，仅用于确定舆情基准权重）"),
+):
+    """因子 IC/IR 诊断：各风格因子得分与下期收益的截面相关性，用于数据驱动校准权重。
+
+    每日截面算 Pearson IC = corr(_score_style, next_ret)，跨日汇总：
+      ic_mean = IC 均值（因子收益期望方向与强度）
+      ic_std  = IC 标准差
+      ic_ir   = ic_mean / ic_std（信息比率，衡量因子稳定性）
+      ic_pos  = IC > 0 的交易日占比
+    舆情因子来自快照表（无历史序列），by_date 下恒 0 → 无法回测，IC 记为 null、权重保持预设值。
+    """
+    import numpy as np
+
+    ic, styles, _ = _build_daily_ic(request, days, preset)
+    empty = {"days": 0, "factors": [], "suggested_weights": {}, "preset": preset or DEFAULT_PRESET}
+    if ic.is_empty() or ic.height < 20:
         return empty
 
     factors: list[dict] = []
@@ -617,4 +639,102 @@ def factor_ic(
         "suggested_weights": suggested,
         "preset": preset or DEFAULT_PRESET,
         "note": "舆情因子为快照数据、无历史序列，IC 记为 null，权重保持预设值；建议权重仅对 8 个可回测风格按正 IC_IR 归一化。",
+    }
+
+
+@router.get("/ic/rolling")
+def factor_ic_rolling(
+    request: Request,
+    days: int = Query(default=250, ge=60, le=750, description="回看交易日数（需足够长以覆盖多段）"),
+    freq: str = Query(default="month", pattern="^(month|quarter)$", description="切片粒度：month 按自然月 / quarter 按自然季度"),
+    preset: str | None = Query(default=None, description="权重方案（用于评分与舆情基准权重）"),
+):
+    """滚动 IC 稳定性分析：把逐日截面 IC 按自然月/季度切片，输出每个因子逐段 IC 均值与命中率。
+
+    单窗口全期 IC/IR 易被某一段行情主导而失真；分段看每个因子是否「每段同向」，
+    才能区分真信号与靠少数窗口撑起来的噪声。重点验证流动性等被数据校准高配的因子。
+
+    判定口径:
+      pos_ratio = ic_mean > 0 的段占比（方向一致性）
+      hit_ratio = 段内命中率 ic_pos > 0.5 的段占比
+      pos_ratio>=0.75 且 hit_ratio>=0.6 → 稳定正信号；<=0.25 → 稳定负信号；其余弱信号/噪声。
+    """
+    import numpy as np
+
+    ic, styles, _ = _build_daily_ic(request, days, preset)
+    if ic.is_empty() or ic.height < 20:
+        return {"days": 0, "freq": freq, "periods": [], "summary": [], "preset": preset or DEFAULT_PRESET}
+
+    if freq == "quarter":
+        q = (pl.col("date").dt.month().cast(pl.Int64) - 1) // 3 + 1
+        period_expr = pl.col("date").dt.strftime("%Y") + pl.lit("-Q") + q.cast(pl.Utf8)
+    else:
+        period_expr = pl.col("date").dt.strftime("%Y-%m")
+
+    ic = ic.with_columns(period_expr.alias("_period"))
+
+    periods: list[dict] = []
+    summary: list[dict] = []
+    for s in styles:
+        sub = ic.select(["date", "_period", s]).filter(
+            pl.col(s).is_not_null() & pl.col(s).is_finite()
+        )
+        agg = sub.group_by("_period").agg(
+            [
+                pl.col(s).mean().alias("ic_mean"),
+                (pl.col(s) > 0).mean().alias("ic_pos"),
+                pl.col(s).count().alias("obs"),
+            ]
+        ).sort("_period")
+
+        for row in agg.iter_rows(named=True):
+            if int(row["obs"]) < 3:  # 样本过少的段不可靠，跳过
+                continue
+            periods.append({
+                "period": row["_period"],
+                "style": s,
+                "ic_mean": round(float(row["ic_mean"]), 6),
+                "ic_pos": round(float(row["ic_pos"]), 4),
+                "obs": int(row["obs"]),
+            })
+
+        valid = agg.filter(pl.col("obs") >= 3)
+        means = valid.select(pl.col("ic_mean")).to_series().to_numpy()
+        hits = valid.select(pl.col("ic_pos")).to_series().to_numpy()
+        if means.size == 0:
+            summary.append({"style": s, "periods": 0, "pos_periods": 0, "pos_ratio": None,
+                            "hit_periods": 0, "hit_ratio": None, "verdict": "无有效段"})
+            continue
+        n = int(means.size)
+        pos_periods = int((means > 0).sum())
+        hit_periods = int((hits > 0.5).sum())
+        pos_ratio = pos_periods / n
+        hit_ratio = hit_periods / n
+        if pos_ratio >= 0.75 and hit_ratio >= 0.6:
+            verdict = "稳定正信号"
+        elif pos_ratio <= 0.25:
+            verdict = "稳定负信号"
+        elif pos_ratio >= 0.6 and hit_ratio >= 0.5:
+            verdict = "弱正信号"
+        elif pos_ratio <= 0.4:
+            verdict = "弱负信号"
+        else:
+            verdict = "不稳定/噪声"
+        summary.append({
+            "style": s,
+            "periods": n,
+            "pos_periods": pos_periods,
+            "pos_ratio": round(pos_ratio, 4),
+            "hit_periods": hit_periods,
+            "hit_ratio": round(hit_ratio, 4),
+            "verdict": verdict,
+        })
+
+    return {
+        "days": int(ic.height),
+        "freq": freq,
+        "periods": periods,
+        "summary": summary,
+        "preset": preset or DEFAULT_PRESET,
+        "note": "pos_ratio=方向一致性(ic_mean>0段占比)、hit_ratio=命中稳定性(段内ic_pos>0.5段占比)，两者都高才视为稳定信号；舆情因子为快照数据、无历史序列，不在本表内。",
     }
