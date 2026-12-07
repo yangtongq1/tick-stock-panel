@@ -691,7 +691,14 @@ export function FactorRank() {
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-base px-3 py-2 text-[11px] text-muted">
           <span className="text-secondary">风格权重</span>
           {Object.entries(perf.weights).map(([k, v]) => (
-            <span key={k} className="rounded bg-secondary/5 px-1.5 py-0.5">
+            <span
+              key={k}
+              className={cn(
+                'rounded px-1.5 py-0.5',
+                v > 0 ? 'bg-secondary/5' : 'opacity-40 line-through',
+              )}
+              title={v > 0 ? `${k} 权重 ${(v * 100).toFixed(0)}%` : `${k} 已停用（噪声因子）`}
+            >
               {k} {(v * 100).toFixed(0)}%
             </span>
           ))}
@@ -713,7 +720,7 @@ export function FactorRank() {
             onChange={e => setPreset(e.target.value)}
             className="rounded-md border border-border bg-base px-2 py-1.5 text-xs text-foreground"
           >
-            <option value="">默认(均衡)</option>
+            <option value="">默认(去噪)</option>
             {presets.map(p => (
               <option key={p} value={p}>{p}</option>
             ))}
@@ -855,7 +862,7 @@ export function FactorRank() {
       </div>
 
       <p className="text-[10px] text-muted">
-        综合得分 = 9 风格因子加权（含舆情，权重见上方「风格权重」或切换预设方案），风格内因子等权、截面 z 分标准化。舆情因子来自人气榜与研报评级，覆盖率有限、缺失填中性。点击任意一行可查看个股日K与成交详情。
+        综合得分 = 风格因子加权（默认「去噪」方案：仅流动性/动量/低波动 + 舆情，其余噪声因子权重已归零，见上方「风格权重」或切换预设），风格内因子等权、截面 z 分标准化。舆情因子来自人气榜与研报评级，覆盖率有限、缺失填中性。点击任意一行可查看个股日K与成交详情。
       </p>
 
       <StockPreviewDialog
