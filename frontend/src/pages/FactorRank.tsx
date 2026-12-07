@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { RefreshCw, Filter } from 'lucide-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { RefreshCw, Filter, Play, Rocket } from 'lucide-react'
 import * as echarts from 'echarts'
-import { api, type FactorRankRow, type FactorRankPerformance, type FactorRankICRolling } from '@/lib/api'
+import { api, type FactorRankRow, type FactorRankPerformance, type FactorRankICRolling, type FactorRankLiveReplayResult, type FactorRankLiveTimeline } from '@/lib/api'
 import { PageHeader } from '@/components/PageHeader'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { useChartTheme } from '@/lib/theme'
@@ -195,6 +195,295 @@ function StabilityPanel({ data, loading }: { data?: FactorRankICRolling; loading
   )
 }
 
+// 实盘拟合 — 时间线预设 (调仓周期 × 持有期, 全量跑对比)
+// 持有期只有大于调仓周期才会约束换仓 (否则每次调仓都满足持有期, 等于换仓制)。
+// 故「持有期」维度用 > 调仓周期 的值来体现其效果。
+const LIVE_TIMELINES: FactorRankLiveTimeline[] = [
+  { label: '日频换仓', rebalance: 1, holding: 0 },
+  { label: '周频换仓', rebalance: 5, holding: 0 },
+  { label: '双周换仓', rebalance: 10, holding: 0 },
+  { label: '月频换仓', rebalance: 21, holding: 0 },
+  { label: '周频·持有10日', rebalance: 5, holding: 10 },
+  { label: '周频·持有21日', rebalance: 5, holding: 21 },
+]
+
+const LIVE_COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899']
+
+function LiveChart({ results }: { results: FactorRankLiveReplayResult[] }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const t = useChartTheme()
+
+  useEffect(() => {
+    if (!ref.current || results.length === 0 || !results[0].nav.length) return
+    const chart = echarts.init(ref.current)
+    const dates = results[0].nav.map(p => p.date.slice(5))
+    chart.setOption({
+      backgroundColor: 'transparent',
+      grid: { left: 46, right: 12, top: 34, bottom: 24 },
+      legend: { top: 0, textStyle: { color: t.text, fontSize: 10 } },
+      tooltip: { trigger: 'axis' },
+      xAxis: {
+        type: 'category',
+        data: dates,
+        axisLine: { lineStyle: { color: t.grid } },
+        axisLabel: { color: t.text, fontSize: 10 },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        splitLine: { lineStyle: { color: t.grid } },
+        axisLabel: { color: t.text, fontSize: 10 },
+      },
+      series: [
+        ...results.map((r, i) => ({
+          name: r.label,
+          type: 'line',
+          data: r.nav.map(p => p.value),
+          showSymbol: false,
+          lineStyle: { width: 1.8, color: LIVE_COLORS[i % LIVE_COLORS.length] },
+          itemStyle: { color: LIVE_COLORS[i % LIVE_COLORS.length] },
+        })),
+        {
+          name: '市场基准',
+          type: 'line',
+          data: results[0].benchmark.map(p => p.value),
+          showSymbol: false,
+          lineStyle: { width: 1.2, color: t.text, type: 'dashed' },
+          itemStyle: { color: t.text },
+        },
+      ],
+    })
+    const onResize = () => chart.resize()
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      chart.dispose()
+    }
+  }, [results, t])
+
+  return <div ref={ref} className="h-64 w-full" />
+}
+
+function LiveFitPanel({ preset }: { preset: string }) {
+  const [topN, setTopN] = useState(10)
+  const [days, setDays] = useState(250)
+  const [initialCash, setInitialCash] = useState(1_000_000)
+  const [rebalance, setRebalance] = useState(5)
+  const [holding, setHolding] = useState(0)
+  const [sizeValue, setSizeValue] = useState(50_000)
+
+  const replay = useMutation({
+    mutationFn: () => api.factorRankLiveReplay({
+      preset: preset || undefined,
+      top_n: topN,
+      days,
+      initial_cash: initialCash,
+      timelines: LIVE_TIMELINES,
+    }),
+  })
+
+  const start = useMutation({
+    mutationFn: () => api.factorRankLiveStart({
+      preset: preset || undefined,
+      top_n: topN,
+      rebalance_days: rebalance,
+      holding_days: holding,
+      size_value: sizeValue,
+      initial_cash: initialCash,
+    }),
+    onSuccess: () => refetchAccounts(),
+  })
+
+  const stop = useMutation({
+    mutationFn: (account: string) => api.factorRankLiveStop(account),
+    onSuccess: () => refetchAccounts(),
+  })
+
+  const { data: accountsData, refetch: refetchAccounts } = useQuery({
+    queryKey: ['factor-rank-live-accounts'],
+    queryFn: api.factorRankLiveAccounts,
+    staleTime: 30 * 1000,
+  })
+
+  const replayData = replay.data
+  const accounts = accountsData?.accounts ?? []
+
+  return (
+    <div className="rounded-lg border border-border bg-base p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="text-xs text-secondary">
+          实盘拟合（多头 top N · 真实口径）
+          <span className="ml-2 text-[10px] text-muted">佣金万2.5 / 印花税千1(卖) / 滑点5bps · T+1开盘成交 · 一字涨跌停不可成交</span>
+        </div>
+      </div>
+
+      {/* 参数区 */}
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
+        <div className="flex items-center gap-1.5">
+          <span className="text-muted">持仓</span>
+          <select value={topN} onChange={e => setTopN(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
+            {[5, 10, 15, 20].map(n => <option key={n} value={n}>{n} 只</option>)}
+          </select>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-muted">回看</span>
+          <select value={days} onChange={e => setDays(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
+            {[120, 250, 500].map(n => <option key={n} value={n}>{n} 交易日</option>)}
+          </select>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-muted">本金</span>
+          <select value={initialCash} onChange={e => setInitialCash(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
+            {[500_000, 1_000_000, 2_000_000].map(n => <option key={n} value={n}>{n / 10000} 万</option>)}
+          </select>
+        </div>
+
+        <button
+          onClick={() => replay.mutate()}
+          disabled={replay.isPending}
+          className="ml-auto flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-60"
+        >
+          <Play className="h-3.5 w-3.5" />
+          {replay.isPending ? '回放中…' : '历史回放拟合'}
+        </button>
+      </div>
+
+      {replay.isError && (
+        <div className="mt-3 rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-500">回放失败：{String(replay.error)}</div>
+      )}
+
+      {/* 回放结果：多时间线对比 */}
+      {replayData && replayData.results.length > 0 && (
+        <div className="mt-4">
+          <div className="mb-2 text-[11px] text-muted">
+            归一化净值对比（起点=1，共 {replayData.results[0].metrics.days} 交易日，top {replayData.top_n}）
+          </div>
+          <LiveChart results={replayData.results} />
+
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="border-b border-border text-left text-[10px] text-muted">
+                  <th className="px-2 py-1.5 font-normal">时间线</th>
+                  <th className="px-2 py-1.5 text-right font-normal">累计收益</th>
+                  <th className="px-2 py-1.5 text-right font-normal">年化</th>
+                  <th className="px-2 py-1.5 text-right font-normal">夏普</th>
+                  <th className="px-2 py-1.5 text-right font-normal">最大回撤</th>
+                  <th className="px-2 py-1.5 text-right font-normal">胜率</th>
+                  <th className="px-2 py-1.5 text-right font-normal">年换手</th>
+                  <th className="px-2 py-1.5 text-right font-normal">交易数</th>
+                </tr>
+              </thead>
+              <tbody>
+                {replayData.results.map(r => (
+                  <tr key={r.label} className="border-b border-border/50">
+                    <td className="px-2 py-1.5 text-secondary">{r.label}</td>
+                    <td className={cn('px-2 py-1.5 text-right font-mono', pctColor(r.metrics.total_return))}>{fmtPct(r.metrics.total_return * 100)}</td>
+                    <td className={cn('px-2 py-1.5 text-right font-mono', pctColor(r.metrics.annual_return))}>{fmtPct(r.metrics.annual_return * 100)}</td>
+                    <td className={cn('px-2 py-1.5 text-right font-mono', scoreColor(r.metrics.sharpe))}>{r.metrics.sharpe.toFixed(2)}</td>
+                    <td className="px-2 py-1.5 text-right font-mono text-red-500">{fmtPct(r.metrics.max_drawdown * 100)}</td>
+                    <td className="px-2 py-1.5 text-right font-mono text-secondary">{fmtPct(r.metrics.win_rate * 100, 1)}</td>
+                    <td className="px-2 py-1.5 text-right font-mono text-secondary">{r.metrics.turnover_annual.toFixed(1)}x</td>
+                    <td className="px-2 py-1.5 text-right font-mono text-secondary">{r.trade_count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-[10px] text-muted">{replayData.note}</p>
+        </div>
+      )}
+
+      {/* 向前模拟盘启动区 */}
+      <div className="mt-4 border-t border-border/50 pt-3">
+        <div className="mb-2 text-xs text-secondary">向前实时模拟盘（落地虚拟账户 · 每日自动调仓）</div>
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted">调仓周期</span>
+            <select value={rebalance} onChange={e => setRebalance(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
+              {[{ v: 1, l: '日频' }, { v: 5, l: '周频' }, { v: 10, l: '双周' }, { v: 21, l: '月频' }].map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted">持有期</span>
+            <select value={holding} onChange={e => setHolding(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
+              {[{ v: 0, l: '换仓制' }, { v: 3, l: '3日' }, { v: 5, l: '5日' }, { v: 10, l: '10日' }].map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted">单只金额</span>
+            <select value={sizeValue} onChange={e => setSizeValue(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
+              {[20_000, 50_000, 100_000].map(n => <option key={n} value={n}>{n / 10000} 万</option>)}
+            </select>
+          </div>
+          <button
+            onClick={() => start.mutate()}
+            disabled={start.isPending}
+            className="ml-auto flex items-center gap-1.5 rounded-md border border-primary px-3 py-1.5 font-medium text-primary disabled:opacity-60"
+          >
+            <Rocket className="h-3.5 w-3.5" />
+            {start.isPending ? '启动中…' : '启动模拟盘'}
+          </button>
+        </div>
+
+        {start.isError && (
+          <div className="mt-2 rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-500">启动失败：{String(start.error)}</div>
+        )}
+        {start.isSuccess && start.data && (
+          <div className="mt-2 rounded-md bg-emerald-500/10 px-3 py-2 text-xs text-emerald-500">
+            已启动账户 <span className="font-mono">{start.data.account}</span>（{start.data.name}），首次调仓目标 {start.data.target.length} 只：
+            卖 {start.data.sells} · 买 {start.data.buys}
+            {start.data.errors.length > 0 && <span className="ml-1 text-red-400">（{start.data.errors.length} 笔被拒：{start.data.errors[0]}）</span>}
+          </div>
+        )}
+
+        {accounts.length > 0 && (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="border-b border-border text-left text-[10px] text-muted">
+                  <th className="px-2 py-1.5 font-normal">账户</th>
+                  <th className="px-2 py-1.5 font-normal">方案</th>
+                  <th className="px-2 py-1.5 text-right font-normal">目标持仓</th>
+                  <th className="px-2 py-1.5 text-right font-normal">调仓周期</th>
+                  <th className="px-2 py-1.5 text-right font-normal">上次调仓</th>
+                  <th className="px-2 py-1.5 text-right font-normal">状态</th>
+                  <th className="px-2 py-1.5 text-right font-normal"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {accounts.map(a => (
+                  <tr key={a.account} className="border-b border-border/50">
+                    <td className="px-2 py-1.5 font-mono text-secondary">{a.account}</td>
+                    <td className="px-2 py-1.5">{a.preset ?? '—'}</td>
+                    <td className="px-2 py-1.5 text-right font-mono">{a.top_n}</td>
+                    <td className="px-2 py-1.5 text-right">{a.rebalance_days} 日</td>
+                    <td className="px-2 py-1.5 text-right text-muted">{a.last_rebalance_date ?? '—'}</td>
+                    <td className={cn('px-2 py-1.5 text-right', a.enabled ? 'text-emerald-500' : 'text-muted')}>
+                      {a.enabled ? '运行中' : '已停止'}
+                    </td>
+                    <td className="px-2 py-1.5 text-right">
+                      {a.enabled && (
+                        <button
+                          onClick={() => stop.mutate(a.account)}
+                          disabled={stop.isPending}
+                          className="text-[10px] text-muted hover:text-red-500"
+                        >
+                          停止
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function FactorRank() {
   const [industry, setIndustry] = useState<string>('')
   const [limit, setLimit] = useState(100)
@@ -296,6 +585,9 @@ export function FactorRank() {
 
       {/* 因子稳定性诊断 */}
       <StabilityPanel data={icRolling} loading={icRollingLoading} />
+
+      {/* 实盘拟合：历史回放 + 向前模拟盘 */}
+      <LiveFitPanel preset={preset} />
 
       {/* 筛选条 */}
       <div className="flex flex-wrap items-center gap-3">

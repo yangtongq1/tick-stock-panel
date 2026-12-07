@@ -1,0 +1,432 @@
+"""因子策略「实盘拟合」域模块 — 纯多头 top N 组合的历史回放 + 向前模拟盘落地。
+
+与 factor_rank 的多空绩效(/performance)互补:
+  - /performance 是市场中性多空、无费用、无 T+1, 纯学术口径;
+  - 本模块是「真实可执行」的纯多头口径: 佣金/印花税/滑点、T+1 开盘成交、
+    涨跌停不可成交(一字板)、持有期约束, 用于判断策略在实盘口径下是否仍成立。
+
+时间线两个正交维度:
+  - rebalance_days: 调仓周期 (1=日频 / 5=周频 / 10=双周 / 21≈月频), 单位交易日;
+  - holding_days:  持有期 (单只买入后至少持有的交易日数, 0=换仓制每次全换)。
+
+成交口径: 调仓日 T 收盘确定目标组合 → T+1 开盘价成交 (与模拟盘 next_open 语义一致)。
+涨跌停: T+1 开盘触及涨停(买不进)/跌停(卖不出)则跳过该标的。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+# 费用默认值 — 与 app/strategy/paper.py 一致
+DEFAULT_COMMISSION_PCT = 0.00025   # 双边佣金 万2.5
+MIN_COMMISSION = 5.0               # 佣金最低 5 元
+DEFAULT_STAMP_TAX_PCT = 0.001      # 印花税, 仅卖出
+DEFAULT_SLIPPAGE_BPS = 5.0         # 滑点 (bps, 万分之5)
+LOT_SIZE = 100                     # 一手 100 股
+BUY_RESERVE = 5                    # 买入候选补位余量 (top N 中某只一字涨停买不进时, 顺延补位)
+
+
+def _limit_pct(symbol: str) -> float:
+    """涨跌停幅度按板块 (ST 已在回放前剔除, 北交所已剔除)。"""
+    if symbol.startswith(("300", "301", "688")):  # 创业板 / 科创板
+        return 0.20
+    return 0.10
+
+
+def _apply_slippage(price: float, side: str, slippage_bps: float) -> float:
+    """买卖滑点: 买价上浮、卖价下压 (bps)。"""
+    adj = 1.0 + (slippage_bps / 10000.0 if side == "buy" else -slippage_bps / 10000.0)
+    return price * adj
+
+
+def _buy_cost(qty: int, price: float, commission_pct: float) -> float:
+    """买入现金支出 (含佣金, 有最低佣金)。"""
+    gross = qty * price
+    fee = max(gross * commission_pct, MIN_COMMISSION)
+    return gross + fee
+
+
+def _sell_proceeds(qty: int, price: float, commission_pct: float, stamp_tax_pct: float) -> float:
+    """卖出现金所得 (扣佣金 + 印花税)。"""
+    gross = qty * price
+    fee = max(gross * commission_pct, MIN_COMMISSION) + gross * stamp_tax_pct
+    return gross - fee
+
+
+def replay_long(
+    panel,
+    *,
+    top_n: int,
+    rebalance_days: int,
+    holding_days: int,
+    initial_cash: float,
+    commission_pct: float = DEFAULT_COMMISSION_PCT,
+    stamp_tax_pct: float = DEFAULT_STAMP_TAX_PCT,
+    slippage_bps: float = DEFAULT_SLIPPAGE_BPS,
+) -> dict[str, Any]:
+    """历史回放拟合: 纯多头 top N 组合, 真实口径, 产出净值/基准/指标/换手。
+
+    panel 须含列: date, symbol, open, close, composite_score (已按 date 截面标准化)。
+    返回: {nav, benchmark, metrics, trades, rebalance, holding}
+    """
+    import polars as pl
+
+    if panel.is_empty() or "close" not in panel.columns:
+        return {"nav": [], "benchmark": [], "metrics": {}, "trades": [], "rebalance": rebalance_days, "holding": holding_days}
+
+    # 前收盘价 (涨跌停判断用) + 个股日收益 (基准用)
+    panel = panel.sort(["symbol", "date"]).with_columns(
+        pl.col("close").shift(1).over("symbol").alias("prev_close")
+    )
+    panel = panel.with_columns(
+        (pl.col("close") / pl.col("prev_close") - 1.0).alias("ret")
+    )
+
+    # 全局按日期+得分降序排序后分区, 每分区即每日截面排名 (一次排序, 分区 O(1) 取)
+    panel = panel.sort(["date", "composite_score"], descending=[True, True])
+    dates = sorted(panel["date"].unique().to_list())
+    parts = panel.partition_by("date", maintain_order=True)
+
+    # 每日查找表: 按日期 → (按得分降序的 symbol 序列, open/close 映射, prev_close 映射)
+    daily_symbols: dict[str, list[str]] = {}
+    daily_open: dict[str, dict[str, float]] = {}
+    daily_close: dict[str, dict[str, float]] = {}
+    daily_prev: dict[str, dict[str, float]] = {}
+    daily_mkt_ret: dict[str, float] = {}
+    for g in parts:
+        syms = g["symbol"].to_list()
+        ds = str(g["date"][0])
+        daily_symbols[ds] = syms
+        daily_open[ds] = dict(zip(syms, g["open"].to_list(), strict=False))
+        daily_close[ds] = dict(zip(syms, g["close"].to_list(), strict=False))
+        daily_prev[ds] = {
+            sym: (pv if pv is not None and pv > 0 else o)
+            for sym, pv, o in zip(syms, g["prev_close"].to_list(), g["open"].to_list(), strict=False)
+        }
+        r = g["ret"].drop_nulls()
+        daily_mkt_ret[ds] = float(r.mean()) if r.len() else 0.0
+
+    n = len(dates)
+    cash = float(initial_cash)
+    positions: dict[str, dict[str, Any]] = {}   # symbol -> {qty, cost, buy_idx}
+    nav_series: list[dict] = []
+    benchmark_series: list[dict] = []
+    trades: list[dict] = []
+    total_buy = total_sell = 0.0
+    bench_cum = 1.0                    # 基准累积净值 (等权全市场)
+    last_price: dict[str, float] = {}  # 持仓标的最近一次已知收盘 (停牌日估值沿用)
+
+    # 待成交指令 (T 日生成, T+1 开盘执行): 卖出/买入 symbol 列表
+    pending_sells: list[str] = []
+    pending_buys: list[str] = []
+
+    for i, d in enumerate(dates):
+        ds = str(d)
+
+        # ── 1) 执行上一调仓日的待成交指令 (T+1 开盘成交) ──
+        if pending_sells or pending_buys:
+            for sym in list(pending_sells):
+                pos = positions.get(sym)
+                if pos is None or pos["qty"] <= 0:
+                    continue
+                op = daily_open.get(ds, {}).get(sym)
+                pv = daily_prev.get(ds, {}).get(sym)
+                if op is None or pv is None or pv <= 0:
+                    pending_sells.remove(sym)
+                    continue
+                limit_down = pv * (1.0 - _limit_pct(sym))
+                if op <= limit_down:  # 一字跌停卖不出, 本日跳过 (次日不再重试, v1 简化)
+                    continue
+                price = _apply_slippage(op, "sell", slippage_bps)
+                proceeds = _sell_proceeds(pos["qty"], price, commission_pct, stamp_tax_pct)
+                cash += proceeds
+                total_sell += proceeds
+                trades.append({"date": ds, "symbol": sym, "side": "sell", "qty": pos["qty"], "price": round(price, 4)})
+                positions.pop(sym, None)
+            pending_sells = []
+
+            slots_left = top_n - len(positions)
+            for sym in list(pending_buys):
+                if slots_left <= 0:
+                    break
+                if sym in positions:
+                    continue
+                op = daily_open.get(ds, {}).get(sym)
+                pv = daily_prev.get(ds, {}).get(sym)
+                if op is None or pv is None or pv <= 0:
+                    continue
+                limit_up = pv * (1.0 + _limit_pct(sym))
+                if op >= limit_up:  # 一字涨停买不进
+                    continue
+                price = _apply_slippage(op, "buy", slippage_bps)
+                # 等权: 剩余可买资金 / 剩余待买数量
+                budget = cash / max(slots_left, 1)
+                qty = int(budget / price / LOT_SIZE) * LOT_SIZE
+                if qty < LOT_SIZE:
+                    continue
+                cost = _buy_cost(qty, price, commission_pct)
+                if cost > cash + 1e-6:
+                    continue
+                cash -= cost
+                total_buy += cost
+                positions[sym] = {"qty": qty, "cost": cost, "buy_idx": i}
+                trades.append({"date": ds, "symbol": sym, "side": "buy", "qty": qty, "price": round(price, 4)})
+                slots_left -= 1
+            pending_buys = []
+
+        # ── 2) 若今日为调仓日, 生成新的目标组合与待成交指令 ──
+        if rebalance_days <= 1 or i % rebalance_days == 0:
+            ranked = daily_symbols[ds]           # 按综合分降序的当日截面
+            target = set(ranked[:top_n])         # 精确 top N (换仓制=收敛到当前 top N)
+            to_sell = [
+                sym for sym in positions
+                if sym not in target
+                and (holding_days <= 0 or (i - positions[sym]["buy_idx"]) >= holding_days)
+            ]
+            # 买入候选: 未持仓的 top N + 涨停补位余量 (rank N+1..N+BUY_RESERVE)。
+            # 注意: 跌出 top N 的持仓 (to_sell) 可能落在余量区, 需排除以免刚卖又买回。
+            to_sell_set = set(to_sell)
+            keep = {sym for sym in positions if sym not in to_sell_set}
+            to_buy = [
+                sym for sym in ranked[: top_n + BUY_RESERVE]
+                if sym not in keep and sym not in to_sell_set
+            ]
+            pending_sells = to_sell
+            pending_buys = to_buy
+
+        # ── 3) 收盘估值 (停牌日沿用上一交易日收盘, 避免误记为 0) ──
+        mv = 0.0
+        for sym, pos in positions.items():
+            c = daily_close.get(ds, {}).get(sym)
+            if c is None:
+                c = last_price.get(sym, 0.0)
+            else:
+                last_price[sym] = c
+            mv += pos["qty"] * c
+        nav = cash + mv
+        nav_series.append({"date": ds, "value": round(nav / initial_cash, 6)})
+        # 基准: 全市场等权日收益的累积净值 (滚动乘积, 避免 O(n^2))
+        bench_cum *= 1.0 + daily_mkt_ret.get(ds, 0.0)
+        benchmark_series.append({"date": ds, "value": round(bench_cum, 6)})
+
+    # ── 指标 ──
+    nav_vals = np.array([x["value"] for x in nav_series], dtype=float)
+    daily_ret = np.diff(nav_vals) / nav_vals[:-1] if nav_vals.size > 1 else np.array([])
+    metrics: dict[str, Any] = {"days": int(n), "top_n": top_n}
+    if nav_vals.size:
+        metrics["total_return"] = round(float(nav_vals[-1] - 1.0), 4)
+    if daily_ret.size:
+        mu = float(np.mean(daily_ret))
+        sd = float(np.std(daily_ret, ddof=1))
+        metrics["annual_return"] = round(float((nav_vals[-1]) ** (252.0 / max(daily_ret.size, 1)) - 1.0), 4)
+        metrics["sharpe"] = round(float(mu / sd * np.sqrt(252.0)), 4) if sd > 1e-12 else 0.0
+        metrics["win_rate"] = round(float((daily_ret > 0).mean()), 4)
+    # 最大回撤
+    if nav_vals.size:
+        peak = np.maximum.accumulate(nav_vals)
+        dd = (nav_vals - peak) / peak
+        metrics["max_drawdown"] = round(float(dd.min()), 4)
+    # 年化单边换手 (买入+卖出 / 2 / 平均权益 / 年数)
+    if nav_vals.size and initial_cash > 0:
+        avg_nav = float(np.mean(nav_vals)) * initial_cash
+        years = max(daily_ret.size, 1) / 252.0
+        metrics["turnover_annual"] = round(float((total_buy + total_sell) / 2.0 / avg_nav / years), 4)
+        metrics["trade_count"] = len(trades)
+
+    return {
+        "nav": nav_series,
+        "benchmark": benchmark_series,
+        "metrics": metrics,
+        "trades": trades,
+        "rebalance": rebalance_days,
+        "holding": holding_days,
+    }
+
+
+# ── 向前实时模拟盘: 配置读写 + 定期调仓 ──────────────────────────────────
+from datetime import datetime  # noqa: E402
+
+DEFAULT_LIVE_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "preset": "行业对标",
+    "top_n": 10,
+    "rebalance_days": 5,           # 调仓周期 (交易日)
+    "holding_days": 0,             # 持有期 (日历日, v1 近似; 0=换仓制)
+    "size_value": 50000.0,         # 单只买入金额 (元)
+    "order_type": "next_open",     # 成交时点 (次日开盘)
+    "last_rebalance_date": None,   # 上次调仓交易日 (ISO)
+    "created_at": None,
+}
+
+
+def _live_cfg_path(data_dir, account_id: str):
+    from app.strategy import paper
+    return paper._root(data_dir, account_id) / "factor_live.json"
+
+
+def load_live_config(data_dir, account_id: str) -> dict[str, Any] | None:
+    p = _live_cfg_path(data_dir, account_id)
+    if not p.exists():
+        return None
+    try:
+        import json
+        cfg = DEFAULT_LIVE_CONFIG.copy()
+        cfg.update(json.loads(p.read_text(encoding="utf-8")))
+        return cfg
+    except Exception:
+        return None
+
+
+def save_live_config(data_dir, account_id: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    """合并写入因子拟合配置 (在已有配置基础上增量更新, 避免覆盖丢失字段)。"""
+    from app.services.fs_utils import atomic_write_text
+    import json
+    existing = load_live_config(data_dir, account_id) or DEFAULT_LIVE_CONFIG.copy()
+    merged = existing.copy()
+    merged.update(cfg)
+    atomic_write_text(_live_cfg_path(data_dir, account_id), json.dumps(merged, ensure_ascii=False, indent=2))
+    return merged
+
+
+def list_live_accounts(data_dir) -> list[dict[str, Any]]:
+    """扫描全部账户, 返回带 factor_live 配置的账户 (含启用状态)。"""
+    from app.strategy import paper
+    out: list[dict[str, Any]] = []
+    for acc_id in paper.list_account_ids(data_dir):
+        cfg = load_live_config(data_dir, acc_id)
+        if cfg is None:
+            continue
+        acc = paper.get_account(data_dir, acc_id)
+        out.append({
+            "account": acc_id,
+            "name": (acc or {}).get("name") or acc_id,
+            "enabled": bool(cfg.get("enabled")),
+            "preset": cfg.get("preset"),
+            "top_n": cfg.get("top_n"),
+            "rebalance_days": cfg.get("rebalance_days"),
+            "holding_days": cfg.get("holding_days"),
+            "size_value": cfg.get("size_value"),
+            "last_rebalance_date": cfg.get("last_rebalance_date"),
+            "created_at": cfg.get("created_at"),
+        })
+    return out
+
+
+def _days_since(iso_date: str, today_iso: str) -> int:
+    try:
+        d = datetime.fromisoformat(iso_date).date()
+        t = datetime.fromisoformat(today_iso).date()
+        return (t - d).days
+    except (TypeError, ValueError):
+        return 999999
+
+
+_trading_days_cache: dict[str, set[str]] = {}
+
+
+def _trading_dates(data_dir) -> set[str]:
+    """读 enriched 分区日期轴 (带进程内缓存), 返回交易日集合。"""
+    key = str(data_dir)
+    if key in _trading_days_cache:
+        return _trading_days_cache[key]
+    from app.tickflow.repository import enriched_dirname
+    root = data_dir / enriched_dirname("stock")
+    days: set[str] = set()
+    for partition in root.glob("date=*"):
+        days.add(partition.name.removeprefix("date="))
+    _trading_days_cache[key] = days
+    return days
+
+
+def trading_days_between(data_dir, start_iso: str | None, end_iso: str) -> int:
+    """(start, end] 之间的交易日数 (start 为 None 视为最早, 用于首调)。"""
+    days = _trading_dates(data_dir)
+    lo = start_iso or ""
+    return sum(1 for d in days if lo < d <= end_iso)
+
+
+def rebalance_account(
+    data_dir,
+    account_id: str,
+    target: list[dict],
+    *,
+    order_type: str | None = None,
+    size_value: float | None = None,
+) -> dict[str, Any]:
+    """执行一次调仓: 卖出不在目标组合的持仓, 买入目标组合中的新标的 (纯多头)。
+
+    target: 按综合分降序的当日截面 [{symbol, name?, close?}, ...], 有效目标 = 前 top_n。
+    卖出: 持仓中不在目标组合且持有期已满 → 全平 (next_open, 次日开盘成交)。
+    买入: 目标中未持仓 → 按 size_value 金额折算股数下单。
+    复用 paper.create_order (费用/资金/T+1/涨跌停/冻结约束自动生效)。
+    """
+    from app.strategy import paper
+
+    cfg = load_live_config(data_dir, account_id) or DEFAULT_LIVE_CONFIG.copy()
+    top_n = int(cfg.get("top_n", 10))
+    holding_days = int(cfg.get("holding_days", 0))
+    ot = order_type or cfg.get("order_type", "next_open")
+    sz = size_value if size_value is not None else float(cfg.get("size_value", 50000.0))
+
+    target_symbols = [str(t["symbol"]) for t in target[:top_n]]
+    target_set = set(target_symbols)
+    ref_prices = {str(t["symbol"]): float(t.get("close") or 0.0) for t in target[:top_n]}
+
+    positions = paper.load_positions(data_dir, account_id)
+    today = datetime.now().date().isoformat()
+
+    sells: list[dict] = []
+    buys: list[dict] = []
+    errors: list[str] = []
+
+    # ── 卖出: 不在目标组合、持有期已满 ──
+    for sym, pos in positions.items():
+        if float(pos.get("qty", 0)) <= 0:
+            continue
+        if sym in target_set:
+            continue
+        if holding_days > 0:
+            lots = [l for l in pos.get("lots", []) if float(l.get("qty", 0)) > 0]
+            buy_date = min((l.get("date", "") for l in lots if l.get("date")), default="")
+            if buy_date and _days_since(buy_date, today) < holding_days:
+                continue  # 未到持有期, 本轮保留
+        cap = paper.sell_capacity(data_dir, sym, account_id)
+        if cap is None or cap[0] <= 0:
+            continue
+        order, err = paper.create_order(
+            data_dir, sym, "sell", account_id=account_id,
+            qty=int(cap[0]), order_type=ot, ref_price=ref_prices.get(sym),
+            source="factor_live",
+        )
+        if err:
+            errors.append(f"卖 {sym}: {err}")
+        else:
+            sells.append(order)
+
+    # ── 买入: 目标中未持仓 ──
+    held = set(positions.keys())
+    bought = {b["symbol"] for b in buys}
+    for sym in target_symbols:
+        if sym in held or sym in bought:
+            continue
+        price = ref_prices.get(sym, 0.0)
+        if price <= 0:
+            continue
+        order, err = paper.create_order(
+            data_dir, sym, "buy", account_id=account_id,
+            amount=sz, order_type=ot, ref_price=price, source="factor_live",
+        )
+        if err:
+            errors.append(f"买 {sym}: {err}")
+        else:
+            buys.append(order)
+            bought.add(sym)
+
+    return {
+        "account": account_id,
+        "target": target_symbols,
+        "sells": len(sells),
+        "buys": len(buys),
+        "errors": errors,
+    }

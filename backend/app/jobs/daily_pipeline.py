@@ -861,6 +861,44 @@ def run_now(
             stage_errors.append(f"compute_mainline: {e}")
             skipped.append("mainline")
 
+    # Step 2.7.6: 因子策略实盘拟合调仓 (factor_live) — 复用 paper 域下单, 软失败。
+    # 每日检查启用的拟合账户, 距上次调仓 >= rebalance_days 个交易日则按当日截面
+    # top N 生成卖出/买入差额 (next_open 单, 次一交易日开盘成交)。置于 settle 之前,
+    # 使昨日挂的 next_open 单先由本次 settle 成交, 新单留待下一交易日 settle。
+    try:
+        from app.strategy import factor_live as _fl
+        _live_accounts = _fl.list_live_accounts(repo.store.data_dir)
+        if _live_accounts:
+            from app.backtest.engine import BacktestEngine
+            from app.api.factor_rank import _build_cross_section
+            _live_engine = BacktestEngine(repo)
+            for _acc in _live_accounts:
+                if not _acc.get("enabled"):
+                    continue
+                _cfg = _fl.load_live_config(repo.store.data_dir, _acc["account"])
+                if _cfg is None:
+                    continue
+                _last = _cfg.get("last_rebalance_date")
+                _interval = int(_cfg.get("rebalance_days", 5))
+                if _last and _fl.trading_days_between(repo.store.data_dir, _last, today.isoformat()) < _interval:
+                    continue
+                _cross, _ = _build_cross_section(_live_engine, _cfg.get("preset"))
+                _top = (
+                    _cross.sort("composite_score", descending=True, nulls_last=True)
+                    .head(int(_cfg.get("top_n", 10)))
+                    .select(["symbol", "name", "close"])
+                    .to_dicts()
+                )
+                if not _top:
+                    continue
+                _r = _fl.rebalance_account(repo.store.data_dir, _acc["account"], _top)
+                _cfg["last_rebalance_date"] = today.isoformat()
+                _fl.save_live_config(repo.store.data_dir, _acc["account"], _cfg)
+                logger.info("factor_live rebalance %s: sells=%d buys=%d", _acc["account"], _r["sells"], _r["buys"])
+    except Exception as e:
+        logger.warning("factor_live rebalance failed (soft): %s", e)
+        stage_errors.append(f"factor_live: {e}")
+
     # Step 2.8: 模拟盘结算: 顺延单按当日开盘/收盘撮合 → 除权调整 → 定版净值。
     # 幂等: 重跑同日不会重复成交/二次除权 (订单状态与 corp_action 台账守卫)。
     # 必须在日K/除权同步之后, 才能读到当日 raw OHLC 与因子。核心账务不受

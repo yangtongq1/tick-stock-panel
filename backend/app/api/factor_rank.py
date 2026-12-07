@@ -6,12 +6,13 @@
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import polars as pl
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.market_time import cn_today
+from app.api.backtest import _get_engine
 
 router = APIRouter(prefix="/api/factor-rank", tags=["factor-rank"])
 
@@ -114,8 +115,7 @@ def _resolve_weights(preset: str | None) -> dict[str, float]:
     return WEIGHT_PRESETS.get(preset or DEFAULT_PRESET, WEIGHT_PRESETS[DEFAULT_PRESET])
 
 
-def _load_panel(request: Request) -> pl.DataFrame:
-    from app.api.backtest import _get_engine
+def _load_panel(engine) -> pl.DataFrame:
     from app.backtest.factor import FactorBacktestService, FactorBatchConfig
 
     today = cn_today()
@@ -123,16 +123,13 @@ def _load_panel(request: Request) -> pl.DataFrame:
     config = FactorBatchConfig(
         factor_names=names, symbols=None, start=today, end=today, asset_type="stock",
     )
-    return FactorBacktestService(_get_engine(request))._load_factor_panel(
+    return FactorBacktestService(engine)._load_factor_panel(
         config, names, warmup_bars=60,
     )
 
 
-def _load_industry_map(request: Request) -> pl.DataFrame:
+def _load_industry_map(engine) -> pl.DataFrame:
     """读同花顺行业归属，返回 symbol -> industry 两列。"""
-    from app.api.backtest import _get_engine
-
-    engine = _get_engine(request)
     repo = getattr(engine, "repo", None)
     data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
     if data_dir is None:
@@ -148,11 +145,8 @@ def _load_industry_map(request: Request) -> pl.DataFrame:
     ).unique(subset=["symbol"], keep="last")
 
 
-def _load_name_map(request: Request) -> pl.DataFrame:
+def _load_name_map(engine) -> pl.DataFrame:
     """读 instruments 股票名称与归属，返回 symbol/name/_is_bj/_is_st 列。"""
-    from app.api.backtest import _get_engine
-
-    engine = _get_engine(request)
     repo = getattr(engine, "repo", None)
     data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
     if data_dir is None:
@@ -171,11 +165,13 @@ def _load_name_map(request: Request) -> pl.DataFrame:
             pl.col("symbol").str.contains(r"^(8|4|92)").alias("_is_bj"),
             # ST 股：名称含 ST（不区分大小写）
             pl.col("name").str.to_uppercase().str.contains("ST").alias("_is_st"),
+            # 退市股：名称含「退」（如 退市创兴 / 乐视退），实盘不可交易
+            pl.col("name").str.contains("退").alias("_is_delisted"),
         ]
     ).unique(subset=["symbol"], keep="last")
 
 
-def _load_sentiment(request: Request) -> pl.DataFrame:
+def _load_sentiment(engine) -> pl.DataFrame:
     """读人气榜 + 研报评级 + 股吧情绪快照表, 返回 symbol -> 舆情子因子列 (无数据的股票缺失)。
 
     三张表均为 snapshot 模式 (ext_data/<id>/part.parquet), 覆盖率天然有限:
@@ -183,9 +179,6 @@ def _load_sentiment(request: Request) -> pl.DataFrame:
     缺失在 _compute_scores 里填中性。hot_directional 由人气榜 rank 与当日
     涨跌幅 change_pct 合成: 热度强度 × 涨跌方向 (涨的热度正、跌的热度负)。
     """
-    from app.api.backtest import _get_engine
-
-    engine = _get_engine(request)
     repo = getattr(engine, "repo", None)
     data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
     if data_dir is None:
@@ -313,9 +306,9 @@ def _compute_scores(
     return df.with_columns(composite.alias("composite_score")).drop(z_cols + sent_z_cols)
 
 
-def _build_cross_section(request: Request, preset: str | None = None) -> tuple[pl.DataFrame, str]:
+def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFrame, str]:
     """加载最新截面，附加因子 z-score、风格得分、综合得分与行业。"""
-    panel = _load_panel(request)
+    panel = _load_panel(engine)
     if panel.is_empty():
         raise HTTPException(status_code=400, detail="当前无可用因子数据")
 
@@ -327,7 +320,7 @@ def _build_cross_section(request: Request, preset: str | None = None) -> tuple[p
 
     # 先附加舆情子因子 (人气榜 + 研报评级, 无数据的股票列为 null),
     # 必须在 _compute_scores 之前 join, 否则舆情得分因缺列恒为 0
-    sentiment = _load_sentiment(request)
+    sentiment = _load_sentiment(engine)
     if not sentiment.is_empty():
         cross = cross.join(sentiment, on="symbol", how="left")
 
@@ -340,18 +333,20 @@ def _build_cross_section(request: Request, preset: str | None = None) -> tuple[p
     )
 
     # 附加行业
-    industry_map = _load_industry_map(request)
+    industry_map = _load_industry_map(engine)
     if not industry_map.is_empty():
         cross = cross.join(industry_map, on="symbol", how="left")
 
     # 附加股票名称与归属标记
-    name_map = _load_name_map(request)
+    name_map = _load_name_map(engine)
     if not name_map.is_empty():
         cross = cross.join(name_map, on="symbol", how="left")
 
-    # 剔除北交所与 ST 股（用户要求：投研排名只看沪深正常股）
+    # 剔除北交所 / ST / 退市股（用户要求：投研排名只看沪深正常可交易股）
     cross = cross.filter(
-        (~pl.col("_is_bj").fill_null(False)) & (~pl.col("_is_st").fill_null(False))
+        (~pl.col("_is_bj").fill_null(False))
+        & (~pl.col("_is_st").fill_null(False))
+        & (~pl.col("_is_delisted").fill_null(False))
     )
 
     return cross, str(latest_date)
@@ -365,7 +360,7 @@ def factor_rank(
     preset: str | None = Query(default=None, description="权重方案（见 /presets）"),
 ):
     weights = _resolve_weights(preset)
-    cross, data_date = _build_cross_section(request, preset)
+    cross, data_date = _build_cross_section(_get_engine(request), preset)
 
     # 综合得分排名（null 得分的排最后）
     cross = cross.sort(
@@ -401,7 +396,7 @@ def list_presets():
 @router.get("/industries")
 def list_industries(request: Request):
     """返回有数据的行业列表（供前端分组下拉）。"""
-    industry_map = _load_industry_map(request)
+    industry_map = _load_industry_map(_get_engine(request))
     if industry_map.is_empty():
         return {"industries": []}
     industries = (
@@ -738,3 +733,215 @@ def factor_ic_rolling(
         "preset": preset or DEFAULT_PRESET,
         "note": "pos_ratio=方向一致性(ic_mean>0段占比)、hit_ratio=命中稳定性(段内ic_pos>0.5段占比)，两者都高才视为稳定信号；舆情因子为快照数据、无历史序列，不在本表内。",
     }
+
+
+# ── 实盘拟合: 历史回放 (纯多头 top N, 真实口径) ────────────────────────────
+from pydantic import BaseModel, Field  # noqa: E402
+
+
+class LiveTimelineModel(BaseModel):
+    label: str | None = None           # 时间线名称 (前端展示用)
+    rebalance: int = Field(default=5, ge=1, le=60)   # 调仓周期 (交易日)
+    holding: int = Field(default=0, ge=0, le=120)    # 持有期 (交易日, 0=换仓制)
+
+
+class LiveReplayModel(BaseModel):
+    preset: str | None = None
+    top_n: int = Field(default=10, ge=3, le=50)
+    days: int = Field(default=250, ge=60, le=750)
+    initial_cash: float = Field(default=1_000_000.0, ge=10_000.0)
+    weighting: str = "equal"           # 预留: equal 等权 (v1 仅等权)
+    timelines: list[LiveTimelineModel] | None = None
+
+
+def _load_live_panel(request: Request, days: int, preset: str | None) -> pl.DataFrame:
+    """加载历史因子面板并算 composite_score (按 date 截面), 过滤北交所/ST。
+
+    与 /performance 同源: 加载 → beta → z-score/加权 → 保留 open/close 供回放成交。
+    """
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)  # warmup 余量, 末尾只取 days 个交易日
+
+    names = _all_factor_names()
+    config = FactorBatchConfig(
+        factor_names=names, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    svc = FactorBacktestService(_get_engine(request))
+    panel = svc._load_factor_panel(config, names, warmup_bars=60)
+    if panel.is_empty() or "close" not in panel.columns:
+        return panel
+
+    panel = _add_beta_60d(panel)
+    panel = _compute_scores(panel, _resolve_weights(preset), by_date=True)
+
+    # 过滤北交所 / ST / 退市 (当前快照口径; 北交所前缀稳定, ST/退市状态变化慢, 回放可接受)
+    name_map = _load_name_map(_get_engine(request))
+    if not name_map.is_empty():
+        panel = panel.join(name_map, on="symbol", how="left")
+        panel = panel.filter(
+            (~pl.col("_is_bj").fill_null(False))
+            & (~pl.col("_is_st").fill_null(False))
+            & (~pl.col("_is_delisted").fill_null(False))
+        )
+    # 只保留最后 days 个交易日 (beta 已算, 前面 warmup 数据可丢弃)
+    last_dates = sorted(panel["date"].unique().to_list())[-days:]
+    panel = panel.filter(pl.col("date").is_in(last_dates))
+    return panel.select(["symbol", "date", "open", "close", "composite_score"])
+
+
+@router.post("/live/replay")
+def factor_live_replay(request: Request, body: LiveReplayModel):
+    """历史回放拟合: 纯多头 top N 组合, 真实口径 (佣金/印花税/滑点/T+1 开盘成交/涨跌停过滤)。
+
+    一次加载因子面板, 对 body.timelines 里每组 (调仓周期 × 持有期) 各跑一遍回放,
+    返回多时间线净值 + 基准 + 指标对比, 用于判断「哪个调仓/持有节奏在实盘口径下最优」。
+    """
+    from app.strategy import factor_live
+
+    panel = _load_live_panel(request, body.days, body.preset)
+    if panel.is_empty():
+        return {"results": [], "preset": body.preset or DEFAULT_PRESET, "note": "当前无可用因子数据"}
+
+    timelines = body.timelines or [
+        LiveTimelineModel(label="周频换仓", rebalance=5, holding=0),
+        LiveTimelineModel(label="月频换仓", rebalance=21, holding=0),
+    ]
+    results = []
+    for tl in timelines:
+        r = factor_live.replay_long(
+            panel,
+            top_n=body.top_n,
+            rebalance_days=tl.rebalance,
+            holding_days=tl.holding,
+            initial_cash=body.initial_cash,
+        )
+        results.append({
+            "label": tl.label or f"调仓{tl.rebalance}日/持有{tl.holding}日",
+            "rebalance": tl.rebalance,
+            "holding": tl.holding,
+            "nav": r["nav"],
+            "benchmark": r["benchmark"],
+            "metrics": r["metrics"],
+            "trade_count": len(r["trades"]),
+        })
+
+    return {
+        "results": results,
+        "preset": body.preset or DEFAULT_PRESET,
+        "top_n": body.top_n,
+        "initial_cash": body.initial_cash,
+        "weights": _resolve_weights(body.preset),
+        "note": "纯多头口径: 佣金万2.5/印花税千1(卖)/滑点5bps, T+1开盘成交, 一字涨跌停不可成交; 换仓制(holding=0)每次调仓全换。",
+    }
+
+
+# ── 实盘拟合: 向前实时模拟盘 (落地虚拟账户, 定期自动调仓) ──────────────────
+class LiveStartModel(BaseModel):
+    account_id: str | None = None       # 缺省自动生成 fit_<随机>
+    name: str | None = None
+    preset: str | None = None
+    top_n: int = Field(default=10, ge=3, le=50)
+    rebalance_days: int = Field(default=5, ge=1, le=60)
+    holding_days: int = Field(default=0, ge=0, le=120)
+    size_value: float = Field(default=50_000.0, ge=1_000.0)
+    initial_cash: float = Field(default=1_000_000.0, ge=10_000.0)
+    order_type: str = "next_open"
+
+
+def _live_top_cross_section(engine, preset: str | None, top_n: int) -> list[dict]:
+    """当日截面综合分排序 → top N 的 [{symbol, name, close}] (供调仓目标)。"""
+    cross, _ = _build_cross_section(engine, preset)
+    if cross.is_empty():
+        return []
+    return (
+        cross.sort("composite_score", descending=True, nulls_last=True)
+        .head(top_n)
+        .select(["symbol", "name", "close"])
+        .to_dicts()
+    )
+
+
+@router.post("/live/start")
+def factor_live_start(request: Request, body: LiveStartModel):
+    """启动向前实时模拟盘: 建虚拟账户 + 写因子调仓配置 + 立即执行首次调仓。
+
+    账户走 paper 域 (真实费用/T+1/涨跌停撮合), 此后由每日管道按 rebalance_days
+    自动调仓 (见 daily_pipeline Step 2.7.6)。立即返回首次调仓目标与下单结果。
+    """
+    import uuid
+    from app.strategy import factor_live
+    from app.strategy import paper
+
+    data_dir = request.app.state.repo.store.data_dir
+    account_id = body.account_id or f"fit_{uuid.uuid4().hex[:8]}"
+    try:
+        account_id = paper.validate_account_id(account_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    # 已存在同名账户且已绑因子策略 → 拒绝重复启动 (避免覆盖在跑账户)
+    if factor_live.load_live_config(data_dir, account_id) is not None:
+        raise HTTPException(status_code=400, detail=f"账户 {account_id} 已绑定因子策略, 请先 stop 或换 account_id")
+
+    acc = paper.get_account(data_dir, account_id)
+    if acc is None:
+        acc = paper.create_account(
+            data_dir, body.initial_cash, account_id=account_id, name=body.name or account_id,
+        )
+    else:
+        raise HTTPException(status_code=400, detail=f"账户 {account_id} 已存在 (请用 /live/start 指定全新 account_id)")
+
+    cfg = factor_live.save_live_config(data_dir, account_id, {
+        "enabled": True,
+        "preset": body.preset or DEFAULT_PRESET,
+        "top_n": body.top_n,
+        "rebalance_days": body.rebalance_days,
+        "holding_days": body.holding_days,
+        "size_value": body.size_value,
+        "order_type": body.order_type,
+        "created_at": datetime.now().isoformat(),
+    })
+
+    # 立即首次调仓
+    from app.market_time import cn_now
+    target = _live_top_cross_section(_get_engine(request), cfg["preset"], body.top_n)
+    result = factor_live.rebalance_account(data_dir, account_id, target, size_value=body.size_value)
+    cfg = factor_live.save_live_config(data_dir, account_id, {"last_rebalance_date": cn_now().date().isoformat()})
+
+    return {
+        "account": account_id,
+        "name": acc.get("name") or account_id,
+        "config": cfg,
+        "target": result["target"],
+        "sells": result["sells"],
+        "buys": result["buys"],
+        "errors": result["errors"],
+    }
+
+
+@router.get("/live/accounts")
+def factor_live_accounts(request: Request):
+    """列出全部因子策略拟合账户 (含启用状态与上次调仓日)。"""
+    from app.strategy import factor_live
+    data_dir = request.app.state.repo.store.data_dir
+    return {"accounts": factor_live.list_live_accounts(data_dir)}
+
+
+@router.post("/live/stop")
+def factor_live_stop(request: Request, account: str = Query(...)):
+    """停止某账户的因子策略自动调仓 (禁用配置, 不清仓、不删账户)。"""
+    from app.strategy import factor_live
+    from app.strategy import paper
+    data_dir = request.app.state.repo.store.data_dir
+    try:
+        account = paper.validate_account_id(account)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    cfg = factor_live.load_live_config(data_dir, account)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"账户 {account} 未绑定因子策略")
+    cfg["enabled"] = False
+    factor_live.save_live_config(data_dir, account, cfg)
+    return {"account": account, "enabled": False}

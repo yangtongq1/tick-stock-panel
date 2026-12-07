@@ -427,6 +427,58 @@ export interface FactorRankICRolling {
   note?: string
 }
 
+/** 实盘拟合 — 时间线定义 (调仓周期 × 持有期) */
+export interface FactorRankLiveTimeline {
+  label?: string
+  rebalance: number
+  holding: number
+}
+
+/** 实盘拟合 — 单条时间线回放结果 */
+export interface FactorRankLiveReplayResult {
+  label: string
+  rebalance: number
+  holding: number
+  nav: { date: string; value: number }[]
+  benchmark: { date: string; value: number }[]
+  metrics: {
+    days: number
+    top_n: number
+    total_return: number
+    annual_return: number
+    sharpe: number
+    win_rate: number
+    max_drawdown: number
+    turnover_annual: number
+    trade_count: number
+  }
+  trade_count: number
+}
+
+/** 实盘拟合 — 历史回放 (多时间线对比) */
+export interface FactorRankLiveReplay {
+  results: FactorRankLiveReplayResult[]
+  preset: string
+  top_n: number
+  initial_cash: number
+  weights: Record<string, number>
+  note?: string
+}
+
+/** 实盘拟合 — 向前模拟盘账户 */
+export interface FactorRankLiveAccount {
+  account: string
+  name: string
+  enabled: boolean
+  preset: string | null
+  top_n: number
+  rebalance_days: number
+  holding_days: number
+  size_value: number
+  last_rebalance_date: string | null
+  created_at: string | null
+}
+
 export type WatchlistGroupColor =
   | 'sky'
   | 'blue'
@@ -3616,6 +3668,48 @@ export const api = {
       `/api/factor-rank/ic/rolling?days=${days}&freq=${freq}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
       { timeoutMs: 180000 },
     ),
+  factorRankLiveReplay: (body: {
+    preset?: string
+    top_n?: number
+    days?: number
+    initial_cash?: number
+    weighting?: string
+    timelines?: FactorRankLiveTimeline[]
+  }) =>
+    request<FactorRankLiveReplay>('/api/factor-rank/live/replay', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      timeoutMs: 240000,
+    }),
+  factorRankLiveStart: (body: {
+    account_id?: string
+    name?: string
+    preset?: string
+    top_n?: number
+    rebalance_days?: number
+    holding_days?: number
+    size_value?: number
+    initial_cash?: number
+    order_type?: string
+  }) =>
+    request<{
+      account: string
+      name: string
+      config: Record<string, unknown>
+      target: string[]
+      sells: number
+      buys: number
+      errors: string[]
+    }>('/api/factor-rank/live/start', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  factorRankLiveAccounts: () =>
+    request<{ accounts: FactorRankLiveAccount[] }>('/api/factor-rank/live/accounts'),
+  factorRankLiveStop: (account: string) =>
+    request<{ account: string; enabled: boolean }>(`/api/factor-rank/live/stop?account=${encodeURIComponent(account)}`, {
+      method: 'POST',
+    }),
 
   watchlistList: () => request<{ symbols: WatchlistEntry[] }>('/api/watchlist'),
   watchlistAdd: (symbol: string, note = '', groupId?: string | null) =>
