@@ -35,7 +35,7 @@ function pctColor(v: number | null | undefined) {
   return 'text-muted'
 }
 
-const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_交易活跃度' | '_score_技术' | '_score_舆情'>; label: string }[] = [
+const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_交易活跃度' | '_score_技术' | '_score_舆情' | '_score_红利'>; label: string }[] = [
   { key: '_score_动量', label: '动量' },
   { key: '_score_质量', label: '质量' },
   { key: '_score_成长', label: '成长' },
@@ -45,6 +45,7 @@ const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_�
   { key: '_score_交易活跃度', label: '交易活跃度' },
   { key: '_score_技术', label: '技术' },
   { key: '_score_舆情', label: '舆情' },
+  { key: '_score_红利', label: '红利' },
 ]
 
 function NavChart({ data }: { data: FactorRankPerformance }) {
@@ -191,6 +192,225 @@ function StabilityPanel({ data, loading }: { data?: FactorRankICRolling; loading
       <p className="mt-3 text-[10px] text-muted">
         两者都高才视为稳定信号。方向一致反映因子收益方向是否跨时段恒定，命中稳定反映段内胜率是否可靠；仅单窗口 IC 高但分段漂移的因子（如低波动）会被判为噪声，不据此提权。
       </p>
+    </div>
+  )
+}
+
+// 宏观流动性状态 → 文案颜色 (中国习惯: 宽松=利好权益=红, 收紧=利空=绿)
+function regimeColor(r: string) {
+  if (r.includes('宽松')) return 'text-red-500'
+  if (r.includes('收紧')) return 'text-emerald-500'
+  return 'text-muted'
+}
+
+function MacroPanel() {
+  const { data: macro, isLoading } = useQuery({
+    queryKey: ['factor-rank-macro'],
+    queryFn: api.factorRankMacro,
+    staleTime: 60 * 60 * 1000,
+  })
+  const ref = useRef<HTMLDivElement>(null)
+  const t = useChartTheme()
+
+  useEffect(() => {
+    if (!ref.current || !macro?.series?.length) return
+    // 取最近 72 个月 (6 年) 便于看清流动性周期
+    const s = macro.series.slice(-72)
+    const chart = echarts.init(ref.current)
+    chart.setOption({
+      backgroundColor: 'transparent',
+      grid: { left: 40, right: 12, top: 30, bottom: 24 },
+      legend: { top: 0, textStyle: { color: t.text, fontSize: 11 } },
+      tooltip: { trigger: 'axis' },
+      xAxis: {
+        type: 'category',
+        data: s.map(p => p.日期),
+        axisLine: { lineStyle: { color: t.grid } },
+        axisLabel: { color: t.text, fontSize: 10, interval: 11 },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { color: t.text, fontSize: 10, formatter: '{value}%' },
+        splitLine: { lineStyle: { color: t.grid } },
+      },
+      series: [
+        { name: 'M2同比', type: 'line', data: s.map(p => p.M2同比), showSymbol: false, lineStyle: { width: 2, color: '#ef4444' }, itemStyle: { color: '#ef4444' } },
+        { name: 'M1同比', type: 'line', data: s.map(p => p.M1同比), showSymbol: false, lineStyle: { width: 1.5, color: '#f59e0b' }, itemStyle: { color: '#f59e0b' } },
+        { name: 'CPI同比', type: 'line', data: s.map(p => p.CPI同比), showSymbol: false, lineStyle: { width: 1.5, color: '#3b82f6' }, itemStyle: { color: '#3b82f6' } },
+        { name: 'GDP同比', type: 'line', data: s.map(p => p.GDP同比), showSymbol: false, lineStyle: { width: 1.2, color: '#8b5cf6', type: 'dashed' }, itemStyle: { color: '#8b5cf6' } },
+      ],
+    })
+    const onResize = () => chart.resize()
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      chart.dispose()
+    }
+  }, [macro, t])
+
+  const latest = macro?.latest
+  const regime = macro?.regime
+  const sc = regime?.scissors
+
+  return (
+    <div className="rounded-lg border border-border bg-base p-4">
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="text-xs text-secondary">
+          宏观流动性
+          {latest && (
+            <span className="ml-2 text-[10px] text-muted">最新 {latest.日期} · 市场 beta / 风格切换择时参考（非截面因子）</span>
+          )}
+        </div>
+        {regime && (
+          <span className={cn('rounded-md bg-secondary/5 px-2 py-0.5 text-xs font-medium', regimeColor(regime.regime))}>
+            {regime.regime}
+          </span>
+        )}
+      </div>
+
+      {isLoading ? (
+        <div className="mt-3 grid h-24 place-items-center text-sm text-muted">加载中…</div>
+      ) : !latest ? (
+        <div className="mt-3 grid h-24 place-items-center text-sm text-muted">宏观数据源不可用（本地 aksource /macro）</div>
+      ) : (
+        <div className="mt-3 grid gap-4 lg:grid-cols-[220px_1fr]">
+          {/* 指标卡片 */}
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { label: 'M2同比(货币和准货币)', value: fmtPct(latest.M2同比), color: 'text-foreground' },
+              { label: 'M1同比(货币)', value: fmtPct(latest.M1同比), color: 'text-foreground' },
+              { label: 'M0同比(流通现金)', value: fmtPct(latest.M0同比), color: 'text-foreground' },
+              { label: 'M1-M2剪刀差', value: sc == null ? '--' : `${sc > 0 ? '+' : ''}${sc.toFixed(2)}%`, color: pctColor(sc) },
+              { label: 'CPI同比', value: fmtPct(latest.CPI同比), color: 'text-foreground' },
+              { label: 'GDP同比', value: fmtPct(latest.GDP同比), color: 'text-foreground' },
+            ].map(c => (
+              <div key={c.label} className="rounded-lg border border-border bg-base p-2.5">
+                <div className="text-[10px] text-muted">{c.label}</div>
+                <div className={cn('mt-0.5 font-mono text-sm font-medium', c.color)}>{c.value}</div>
+              </div>
+            ))}
+          </div>
+          {/* 序列图 */}
+          <div>
+            <div className="mb-2 text-[10px] text-muted">
+              近 6 年月频序列 · M2 同比加速=放水(利好权益)、收紧=枯竭(压制权益)；M1-M2 剪刀差收窄=资金活化改善
+            </div>
+            <div ref={ref} className="h-52 w-full" />
+          </div>
+        </div>
+      )}
+
+      {macro?.note && (
+        <p className="mt-3 text-[10px] text-muted">{macro.note}</p>
+      )}
+    </div>
+  )
+}
+
+// 避险状态 → 文案颜色 (中国习惯: 避险升温=风险偏好回落=绿, 降温=风险偏好回升=红)
+function goldRegimeColor(r: string) {
+  if (r.includes('升温')) return 'text-emerald-500'
+  if (r.includes('降温')) return 'text-red-500'
+  return 'text-muted'
+}
+
+function GoldPanel() {
+  const { data: gold, isLoading } = useQuery({
+    queryKey: ['factor-rank-gold'],
+    queryFn: api.factorRankGold,
+    staleTime: 60 * 60 * 1000,
+  })
+  const ref = useRef<HTMLDivElement>(null)
+  const t = useChartTheme()
+
+  useEffect(() => {
+    if (!ref.current || !gold?.series?.length) return
+    // 最近 250 个交易日 (约 1 年)
+    const s = gold.series.slice(-250)
+    const chart = echarts.init(ref.current)
+    chart.setOption({
+      backgroundColor: 'transparent',
+      grid: { left: 48, right: 12, top: 30, bottom: 24 },
+      legend: { top: 0, textStyle: { color: t.text, fontSize: 11 } },
+      tooltip: { trigger: 'axis' },
+      xAxis: {
+        type: 'category',
+        data: s.map(p => p.日期),
+        axisLine: { lineStyle: { color: t.grid } },
+        axisLabel: { color: t.text, fontSize: 10, interval: 30 },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { color: t.text, fontSize: 10 },
+        splitLine: { lineStyle: { color: t.grid } },
+      },
+      series: [
+        { name: 'COMEX黄金', type: 'line', data: s.map(p => p.收盘), showSymbol: false, lineStyle: { width: 2, color: '#f59e0b' }, itemStyle: { color: '#f59e0b' }, areaStyle: { color: 'rgba(245,158,11,0.08)' } },
+      ],
+    })
+    const onResize = () => chart.resize()
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      chart.dispose()
+    }
+  }, [gold, t])
+
+  const latest = gold?.latest
+  const regime = gold?.regime
+
+  return (
+    <div className="rounded-lg border border-border bg-base p-4">
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="text-xs text-secondary">
+          黄金 / 避险
+          {latest && (
+            <span className="ml-2 text-[10px] text-muted">最新 {latest.日期} · 避险/实际利率代理，风格切换择时参考（非截面因子）</span>
+          )}
+        </div>
+        {regime && (
+          <span className={cn('rounded-md bg-secondary/5 px-2 py-0.5 text-xs font-medium', goldRegimeColor(regime.regime))}>
+            {regime.regime}
+          </span>
+        )}
+      </div>
+
+      {isLoading ? (
+        <div className="mt-3 grid h-24 place-items-center text-sm text-muted">加载中…</div>
+      ) : !latest ? (
+        <div className="mt-3 grid h-24 place-items-center text-sm text-muted">黄金数据源不可用（本地 aksource /gold）</div>
+      ) : (
+        <div className="mt-3 grid gap-4 lg:grid-cols-[220px_1fr]">
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { label: 'COMEX金价(美元/盎司)', value: latest.收盘 == null ? '--' : latest.收盘.toFixed(1), color: 'text-foreground' },
+              { label: '20日动量', value: fmtPct(latest['20日动量']), color: pctColor(latest['20日动量']) },
+              { label: '60日动量', value: fmtPct(latest['60日动量']), color: pctColor(latest['60日动量']) },
+            ].map(c => (
+              <div key={c.label} className="rounded-lg border border-border bg-base p-2.5">
+                <div className="text-[10px] text-muted">{c.label}</div>
+                <div className={cn('mt-0.5 font-mono text-sm font-medium', c.color)}>{c.value}</div>
+              </div>
+            ))}
+            <div className="col-span-2 rounded-lg border border-border bg-base p-2.5">
+              <div className="text-[10px] text-muted">避险解读</div>
+              <div className="mt-0.5 text-[11px] text-secondary">
+                {regime?.m60 != null && regime.m60 > 0 ? '金价上行，避险情绪升温，减配高 beta/题材' : regime?.m60 != null ? '金价下行，风险偏好回升' : '—'}
+              </div>
+            </div>
+          </div>
+          <div>
+            <div className="mb-2 text-[10px] text-muted">近 1 年 COMEX 黄金日线（美元/盎司）</div>
+            <div ref={ref} className="h-52 w-full" />
+          </div>
+        </div>
+      )}
+
+      {gold?.note && (
+        <p className="mt-3 text-[10px] text-muted">{gold.note}</p>
+      )}
     </div>
   )
 }
@@ -742,6 +962,12 @@ export function FactorRank() {
 
       {/* 因子稳定性诊断 */}
       <StabilityPanel data={icRolling} loading={icRollingLoading} />
+
+      {/* 宏观流动性看板 */}
+      <MacroPanel />
+
+      {/* 黄金/避险看板 */}
+      <GoldPanel />
 
       {/* 实盘拟合：历史回放 + 向前模拟盘 */}
       <LiveFitPanel preset={preset} />

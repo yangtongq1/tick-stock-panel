@@ -380,6 +380,7 @@ export interface FactorRankRow {
   _score_交易活跃度: number | null
   _score_技术: number | null
   _score_舆情: number | null
+  _score_红利: number | null
 }
 
 export interface FactorRankPerformance {
@@ -508,6 +509,66 @@ export interface FactorRankLiveAccount {
   size_value: number
   last_rebalance_date: string | null
   created_at: string | null
+}
+
+/** 宏观流动性 — 月频序列点 */
+export interface FactorRankMacroPoint {
+  日期: string
+  M2同比: number | null
+  M1同比: number | null
+  M0同比: number | null
+  CPI同比: number | null
+  GDP同比: number | null
+}
+
+/** 宏观流动性 — 最新一期 + 流动性状态 */
+export interface FactorRankMacro {
+  series: FactorRankMacroPoint[]
+  latest: {
+    日期: string
+    M2: number | null
+    M2同比: number | null
+    M1: number | null
+    M1同比: number | null
+    M0: number | null
+    M0同比: number | null
+    CPI同比: number | null
+    GDP同比: number | null
+    GDP累计: number | null
+  } | null
+  regime: {
+    regime: string
+    m2_trend: number | null
+    scissors: number | null
+    scissors_trend: number | null
+  }
+  note?: string
+}
+
+/** 黄金/避险 — 日K序列点 */
+export interface FactorRankGoldPoint {
+  日期: string
+  收盘: number | null
+  '20日动量': number | null
+  '60日动量': number | null
+}
+
+/** 黄金/避险 — 序列 + 避险状态 */
+export interface FactorRankGold {
+  series: FactorRankGoldPoint[]
+  latest: {
+    日期: string
+    收盘: number | null
+    '日涨跌%': number | null
+    '20日动量': number | null
+    '60日动量': number | null
+  } | null
+  regime: {
+    regime: string
+    m60: number | null
+    m20: number | null
+  }
+  note?: string
 }
 
 export type WatchlistGroupColor =
@@ -3743,6 +3804,8 @@ export const api = {
     request<{ account: string; enabled: boolean }>(`/api/factor-rank/live/stop?account=${encodeURIComponent(account)}`, {
       method: 'POST',
     }),
+  factorRankMacro: () => request<FactorRankMacro>('/api/factor-rank/macro'),
+  factorRankGold: () => request<FactorRankGold>('/api/factor-rank/gold'),
 
   watchlistList: () => request<{ symbols: WatchlistEntry[] }>('/api/watchlist'),
   watchlistAdd: (symbol: string, note = '', groupId?: string | null) =>

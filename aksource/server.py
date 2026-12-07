@@ -2484,6 +2484,332 @@ def guba_sentiment(refresh: bool = False) -> dict:
     return {"data": [], "error": "股吧情绪接口失败"}
 
 
+# ---------------------------------------------------------------------------
+# 宏观流动性 (东财 datacenter RPT_ECONOMY_* 月频报表): 货币供应量 M0/M1/M2 +
+# CPI + GDP。投研「宏观流动性/避险」风格因子数据源 — 流动性枯竭/放水决定市场
+# beta 与大小盘/价值成长风格切换, 是纯多头组合的宏观择时参考。
+#
+# 月频报表主键是 REPORT_DATE (月/季度), 不是 TRADE_DATE, 复用 _dc_get 会因
+# TRADE_DATE 过滤拿到空结果, 故单独 _dc_get_macro 全量拉取 (单页 500 足够)。
+#
+# 字段映射 (英文字段名无文档, 按绝对量纲 M2>M1>M0 与同比口径交叉验证):
+#   BASIC_CURRENCY  = 货币和准货币(M2) ~359万亿, 同比 ~7%
+#   CURRENCY        = 货币(M1, 2025 新口径含个人活期) ~117万亿, 同比 ~4%
+#   FREE_CASH       = 流通中现金(M0) ~15万亿, 同比 ~11%
+#   佐证: BASIC_CURRENCY/GDP ≈ 2.5x, 符合中国 M2/GDP 经验值; 同比 M0>M2>M1
+#   与人民银行现行口径一致。
+# ---------------------------------------------------------------------------
+
+_EM_MONEY_REPORT = "RPT_ECONOMY_CURRENCY_SUPPLY"
+_EM_CPI_REPORT = "RPT_ECONOMY_CPI"
+_EM_GDP_REPORT = "RPT_ECONOMY_GDP"
+
+_MACRO_TTL = 3600.0 * 6  # 月频数据, 6 小时缓存
+_MACRO_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_MACRO_LOCK = threading.Lock()
+
+
+def _dc_get_macro(report: str) -> list[dict]:
+    """东财 datacenter 月频宏观报表全量拉取 (REPORT_DATE 降序, 无 TRADE_DATE 过滤)。"""
+    url = (
+        f"{EM_DC_BASE}?reportName={report}&columns=ALL"
+        f"&pageSize=500&pageNumber=1&sortColumns=REPORT_DATE&sortTypes=-1"
+    )
+    r = None
+    for attempt in range(3):
+        try:
+            r = _requests_mod.get(
+                url, headers={**HEADERS, "Referer": "https://data.eastmoney.com/"}, timeout=10
+            )
+            if r.status_code == 200:
+                break
+        except _requests_exc:  # noqa: BLE001
+            pass
+        if attempt < 2:
+            time.sleep(0.6)
+    if r is None or r.status_code != 200:
+        raise RuntimeError(f"东财 datacenter 不可达 (report={report})")
+    try:
+        payload = r.json()
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"东财 datacenter 响应解析失败: {e}") from e
+    if payload.get("code") == 9501:
+        raise RuntimeError(f"东财报表不存在: {report}")
+    return (payload.get("result") or {}).get("data") or []
+
+
+def _fnum(v) -> float | None:
+    """容错转 float, 空/异常返回 None。"""
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _fetch_macro_rows() -> list[dict]:
+    """拉取 M2/CPI/GDP 三张宏观报表, 归一为月频序列 (日期升序, GDP 前向填充)。"""
+    money = _dc_get_macro(_EM_MONEY_REPORT)
+    cpi = _dc_get_macro(_EM_CPI_REPORT)
+    gdp = _dc_get_macro(_EM_GDP_REPORT)
+
+    def _month(d: str) -> str:
+        return str(d)[:7]  # '2026-10-01 00:00:00' -> '2026-10'
+
+    money_map = {_month(x.get("REPORT_DATE") or ""): x for x in money if x.get("REPORT_DATE")}
+    cpi_map = {_month(x.get("REPORT_DATE") or ""): x for x in cpi if x.get("REPORT_DATE")}
+    gdp_map = {_month(x.get("REPORT_DATE") or ""): x for x in gdp if x.get("REPORT_DATE")}
+
+    # 合并所有出现的月份 (货币/CPI 月频 226 期, GDP 季频 83 期)
+    months = sorted(set(money_map) | set(cpi_map) | set(gdp_map))
+
+    rows: list[dict] = []
+    last_gdp_yoy: float | None = None
+    last_gdp_cum: float | None = None
+    for m in months:
+        mo = money_map.get(m, {})
+        ci = cpi_map.get(m, {})
+        gd = gdp_map.get(m, {})
+        gdp_yoy = _fnum(gd.get("SUM_SAME"))
+        gdp_cum = _fnum(gd.get("DOMESTICL_PRODUCT_BASE"))
+        if gdp_yoy is not None:
+            last_gdp_yoy = gdp_yoy
+        if gdp_cum is not None:
+            last_gdp_cum = gdp_cum
+        rows.append({
+            "日期": m,
+            "M2": _fnum(mo.get("BASIC_CURRENCY")),
+            "M2同比": _fnum(mo.get("BASIC_CURRENCY_SAME")),
+            "M1": _fnum(mo.get("CURRENCY")),
+            "M1同比": _fnum(mo.get("CURRENCY_SAME")),
+            "M0": _fnum(mo.get("FREE_CASH")),
+            "M0同比": _fnum(mo.get("FREE_CASH_SAME")),
+            "CPI同比": _fnum(ci.get("NATIONAL_SAME")),
+            "GDP同比": last_gdp_yoy,     # 季频前向填充到月
+            "GDP累计": last_gdp_cum,
+        })
+    return rows
+
+
+@app.get("/macro")
+def macro(refresh: bool = False) -> dict:
+    """宏观流动性月频序列 (货币供应量 M0/M1/M2 + CPI + GDP, 东财 datacenter)。
+
+    输出行 (日期升序): 日期 / M0 / M0同比 / M1 / M1同比 / M2 / M2同比 /
+    CPI同比 / GDP同比(季频前向填充) / GDP累计。
+    缓存 6 小时; refresh=true 绕过。数据覆盖约 19 年 (226 期月频)。
+    """
+    with _MACRO_LOCK:
+        if not refresh and _MACRO_CACHE["rows"] and \
+                time.time() - _MACRO_CACHE["last_ok"] < _MACRO_TTL:
+            return {"data": _MACRO_CACHE["rows"]}
+    try:
+        rows = _fetch_macro_rows()
+    except Exception as e:  # noqa: BLE001
+        log.warning("macro fetch fail: %s", e)
+        rows = []
+    if rows:
+        with _MACRO_LOCK:
+            _MACRO_CACHE["rows"] = rows
+            _MACRO_CACHE["last_ok"] = time.time()
+        log.info("macro: %d months (%s .. %s)", len(rows), rows[0]["日期"], rows[-1]["日期"])
+        return {"data": rows}
+    with _MACRO_LOCK:
+        if _MACRO_CACHE["rows"]:
+            return {"data": _MACRO_CACHE["rows"], "stale": True}
+    return {"data": [], "error": "东财宏观报表接口失败"}
+
+
+# ---------------------------------------------------------------------------
+# 黄金价格 (COMEX 黄金日K, 新浪外盘期货): 避险/实际利率代理, 与 /global 的
+# hf_GC 快照同源但补历史序列。投研「避险」风格择时参考 — 金价上行=避险升温。
+# 新浪 GlobalFuturesService 日K 约 2589 日 (2016-12 起), 免费无鉴权。
+# ---------------------------------------------------------------------------
+
+_GOLD_URL = "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20t=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=GC"
+_GOLD_TTL = 3600.0 * 6
+_GOLD_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_GOLD_LOCK = threading.Lock()
+
+
+def _fetch_gold_rows() -> list[dict]:
+    """拉 COMEX 黄金日K (新浪外盘期货), 归一为 [{日期, 收盘, 日涨跌%, 20日动量, 60日动量}]。"""
+    r = None
+    for attempt in range(3):
+        try:
+            r = _requests_mod.get(
+                _GOLD_URL, headers={**HEADERS, "Referer": "https://finance.sina.com.cn/"}, timeout=10
+            )
+            if r.status_code == 200:
+                break
+        except _requests_exc:  # noqa: BLE001
+            pass
+        if attempt < 2:
+            time.sleep(0.6)
+    if r is None or r.status_code != 200:
+        raise RuntimeError("新浪黄金日K接口不可达")
+    m = re.search(r"var\s+t=\((.*)\)\s*;?\s*$", r.text, re.S)
+    if not m:
+        raise RuntimeError("新浪黄金日K响应解析失败")
+    arr = json.loads(m.group(1))
+    if not isinstance(arr, list):
+        return []
+    rows: list[dict] = []
+    closes: list[float] = []
+    for it in arr:
+        try:
+            d = str(it.get("date") or "")[:10]
+            c = float(it.get("close") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not d or c <= 0:
+            continue
+        prev = closes[-1] if closes else None
+        pct = round((c - prev) / prev * 100, 4) if prev else None
+        rows.append({"日期": d, "收盘": c, "日涨跌%": pct})
+        closes.append(c)
+    # 20/60 日动量 (相对 20/60 交易日前)
+    for i, row in enumerate(rows):
+        for n in (20, 60):
+            base = closes[i - n] if i >= n else None
+            row[f"{n}日动量"] = round((closes[i] - base) / base * 100, 4) if base else None
+    return rows
+
+
+@app.get("/gold")
+def gold(refresh: bool = False) -> dict:
+    """COMEX 黄金日K (新浪外盘期货) 历史序列。
+
+    输出行 (日期升序): 日期 / 收盘 / 日涨跌% / 20日动量 / 60日动量。
+    缓存 6 小时; refresh=true 绕过。约 10 年日线 (2589 日)。
+    """
+    with _GOLD_LOCK:
+        if not refresh and _GOLD_CACHE["rows"] and \
+                time.time() - _GOLD_CACHE["last_ok"] < _GOLD_TTL:
+            return {"data": _GOLD_CACHE["rows"]}
+    try:
+        rows = _fetch_gold_rows()
+    except Exception as e:  # noqa: BLE001
+        log.warning("gold fetch fail: %s", e)
+        rows = []
+    if rows:
+        with _GOLD_LOCK:
+            _GOLD_CACHE["rows"] = rows
+            _GOLD_CACHE["last_ok"] = time.time()
+        log.info("gold: %d days (%s .. %s)", len(rows), rows[0]["日期"], rows[-1]["日期"])
+        return {"data": rows}
+    with _GOLD_LOCK:
+        if _GOLD_CACHE["rows"]:
+            return {"data": _GOLD_CACHE["rows"], "stale": True}
+    return {"data": [], "error": "新浪黄金日K接口失败"}
+
+
+# ---------------------------------------------------------------------------
+# 股息率/红利因子 (东财 F10 分红送配): 全市场每股现金股利 (近 12 个月实施)。
+# 用于投研「红利」风格因子 — 高股息是银行/公用事业等防御标的的核心特征。
+# 每股股利 TTM = 近 365 天「实施方案」现金分红之和 (「10派X元」→ X/10 元/股);
+# 股息率由消费端除以最新收盘价得到。全市场约 5400 只, 24h 缓存。
+# ---------------------------------------------------------------------------
+
+_DIV_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/BonusFinancing/PageAjax"
+_DIV_TTL = 3600.0 * 24  # 分红方案日频不变, 24h 缓存
+_DIV_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_DIV_LOCK = threading.Lock()
+
+
+def _parse_dps(plan: str) -> float:
+    """解析 '10派X元' / '10送X转Y派Z元' → 每股现金股利 (元/股)。不分配/无法解析返回 0。"""
+    if not plan or "不分配" in plan:
+        return 0.0
+    m = re.search(r"派([\d.]+)元", plan)
+    if not m:
+        return 0.0
+    try:
+        return float(m.group(1)) / 10.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _ttm_dps(fhyx: list[dict]) -> float:
+    """近 12 个月「实施方案」现金分红之和 (元/股)。"""
+    from datetime import timedelta
+    cutoff = datetime.now() - timedelta(days=365)
+    total = 0.0
+    for it in fhyx or []:
+        if str(it.get("ASSIGN_PROGRESS") or "") != "实施方案":
+            continue
+        ex = it.get("EX_DIVIDEND_DATE")
+        if not ex:
+            continue
+        try:
+            ex_dt = datetime.strptime(str(ex)[:10], "%Y-%m-%d")
+        except (TypeError, ValueError):
+            continue
+        if ex_dt >= cutoff:
+            total += _parse_dps(str(it.get("IMPL_PLAN_PROFILE") or ""))
+    return round(total, 4)
+
+
+def _fetch_one_dps(sym: str) -> dict:
+    """单只股票 F10 分红 → {symbol, 每股股利_ttm}。失败返回 dps=0 (不抛, 保批量)。"""
+    code = sym.split(".")[0]
+    prefix = sym.split(".")[-1].lower()
+    secucode = f"{prefix}{code}"
+    try:
+        r = _requests_mod.get(
+            f"{_DIV_URL}?code={secucode}",
+            headers={**HEADERS, "Referer": "https://emweb.securities.eastmoney.com/"}, timeout=8,
+        )
+        if r.status_code != 200:
+            return {"symbol": sym, "每股股利_ttm": 0.0}
+        fhyx = (r.json() or {}).get("fhyx") or []
+        return {"symbol": sym, "每股股利_ttm": _ttm_dps(fhyx)}
+    except Exception:  # noqa: BLE001
+        return {"symbol": sym, "每股股利_ttm": 0.0}
+
+
+def _fetch_dividend_rows() -> list[dict]:
+    """全市场每股现金股利 TTM (沪深, 排除北交所/ST 由消费端处理)。"""
+    from concurrent.futures import ThreadPoolExecutor
+    syms = _load_instruments()
+    # 只拉沪深 (排除北交所 8/4/92 前缀), 减少约 200 只北交所请求
+    syms = [s for s in syms if not str(s).startswith(("8", "4", "92")) and s.endswith((".SH", ".SZ"))]
+    log.info("dividend: fetching %d symbols (12 threads)", len(syms))
+    rows: list[dict] = []
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        for row in ex.map(_fetch_one_dps, syms):
+            rows.append(row)
+    return rows
+
+
+@app.get("/dividend")
+def dividend(refresh: bool = False) -> dict:
+    """全市场每股现金股利 TTM (东财 F10 分红送配, 近 12 个月实施)。
+
+    输出行: symbol / 每股股利_ttm (元/股)。股息率 = 每股股利_ttm / 最新收盘价,
+    由消费端 (投研排名后端) 计算。缓存 24h; refresh=true 绕过。
+    """
+    with _DIV_LOCK:
+        if not refresh and _DIV_CACHE["rows"] and \
+                time.time() - _DIV_CACHE["last_ok"] < _DIV_TTL:
+            return {"data": _DIV_CACHE["rows"]}
+    try:
+        rows = _fetch_dividend_rows()
+    except Exception as e:  # noqa: BLE001
+        log.warning("dividend fetch fail: %s", e)
+        rows = []
+    if rows:
+        with _DIV_LOCK:
+            _DIV_CACHE["rows"] = rows
+            _DIV_CACHE["last_ok"] = time.time()
+        n_pos = sum(1 for r in rows if r.get("每股股利_ttm", 0) > 0)
+        log.info("dividend: %d symbols, %d 有分红", len(rows), n_pos)
+        return {"data": rows}
+    with _DIV_LOCK:
+        if _DIV_CACHE["rows"]:
+            return {"data": _DIV_CACHE["rows"], "stale": True}
+    return {"data": [], "error": "东财 F10 分红接口失败"}
+
+
 @app.on_event("startup")
 def _start_full_rt_refresher() -> None:
     """FastAPI startup: 拉起全市场行情后台刷新线程 (90s 一轮)"""

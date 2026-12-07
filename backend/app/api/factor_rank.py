@@ -41,6 +41,14 @@ SENTIMENT_FACTORS: list[tuple[str, bool]] = [
     ("guba_sentiment", False),       # 股吧散户情绪 (-1~1, 正=偏多 负=偏空)
 ]
 
+# 红利风格因子：股息率 (TTM 每股现金股利 / 收盘价)。数据来自东财 F10 分红送配
+# (经本地 aksource /dividend), 由 _load_dividend 单独加载, 消费端除以 close 得股息率。
+# 高股息是银行/公用事业等防御标的的核心特征。仅当日截面有数据 (by_date=True 全 0)。
+DIVIDEND_STYLE = "红利"
+DIVIDEND_FACTORS: list[tuple[str, bool]] = [
+    ("dividend_yield", False),  # 股息率 TTM, 越高越优 (防御/价值)
+]
+
 # 动态合成因子（z-score 前由基础因子算出）：盈利收益率 EP = ROE / PB
 DYNAMIC_FACTORS: dict[str, str] = {"ep_latest": "roe_latest / pb_latest"}
 
@@ -66,17 +74,18 @@ REVERSE_FACTORS = {
 WEIGHT_PRESETS: dict[str, dict[str, float]] = {
     # 去噪(2026-12-07 /ic days=250, 258交易日 IC_IR): 质量0.018/价值0.024/技术0.016≈0 纯噪声,
     # 成长-0.062/规模-0.031 负(反向噪声) → 权重全归 0 停用; 只留有信号的交易活跃度0.313/动量0.068/低波动0.057,
-    # 按正 IC_IR 归一化到 90% + 舆情另类 10%。规模原已中性化, 一并停用。
-    "去噪": {"交易活跃度": 0.64, "动量": 0.14, "低波动": 0.12, "质量": 0.0, "成长": 0.0, "价值": 0.0, "规模": 0.0, "技术": 0.0, "舆情": 0.10},
-    "行业对标": {"动量": 0.18, "技术": 0.12, "低波动": 0.12, "交易活跃度": 0.15, "成长": 0.11, "质量": 0.12, "价值": 0.10, "规模": 0.0, "舆情": 0.10},
+    # 按正 IC_IR 归一化到 90% + 另类 10%(舆情+红利)。规模原已中性化, 一并停用。
+    # 红利为快照因子(股息率 TTM, 无历史序列不可回测), 与舆情共占「另类」桶: 舆情 5% + 红利 5%。
+    "去噪": {"交易活跃度": 0.64, "动量": 0.14, "低波动": 0.12, "质量": 0.0, "成长": 0.0, "价值": 0.0, "规模": 0.0, "技术": 0.0, "舆情": 0.05, "红利": 0.05},
+    "行业对标": {"动量": 0.18, "技术": 0.12, "低波动": 0.12, "交易活跃度": 0.15, "成长": 0.11, "质量": 0.12, "价值": 0.10, "规模": 0.0, "舆情": 0.05, "红利": 0.05},
     # 数据校准(2026-12-07 /ic days=120, 258交易日): 按 IC_IR 收缩校准 —— 交易活跃度 IC_IR 0.31 最强(cap 25%),
     # 动量/低波动次之; 成长 IC_IR -0.06 负(降观察仓), 规模 IC_IR -0.03 负(中性化确认); 质量/价值/技术 IC 弱降权。
-    "数据校准": {"交易活跃度": 0.25, "动量": 0.20, "低波动": 0.12, "质量": 0.09, "价值": 0.09, "技术": 0.08, "成长": 0.07, "规模": 0.0, "舆情": 0.10},
-    "均衡": {"动量": 0.14, "质量": 0.14, "成长": 0.14, "价值": 0.14, "规模": 0.09, "低波动": 0.09, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.08},
-    "动量成长": {"动量": 0.23, "成长": 0.23, "质量": 0.09, "价值": 0.09, "规模": 0.05, "低波动": 0.05, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.08},
-    "价值质量": {"质量": 0.23, "价值": 0.23, "成长": 0.09, "动量": 0.09, "规模": 0.09, "低波动": 0.09, "交易活跃度": 0.05, "技术": 0.05, "舆情": 0.08},
-    "低波防御": {"低波动": 0.23, "质量": 0.18, "交易活跃度": 0.14, "价值": 0.09, "规模": 0.09, "动量": 0.09, "成长": 0.05, "技术": 0.05, "舆情": 0.08},
-    "等权": {**{s: 1.0 / 9 for s, _ in STYLE_FACTORS}, "舆情": 1.0 / 9},
+    "数据校准": {"交易活跃度": 0.25, "动量": 0.20, "低波动": 0.12, "质量": 0.09, "价值": 0.09, "技术": 0.08, "成长": 0.07, "规模": 0.0, "舆情": 0.05, "红利": 0.05},
+    "均衡": {"动量": 0.14, "质量": 0.14, "成长": 0.14, "价值": 0.14, "规模": 0.09, "低波动": 0.09, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.03, "红利": 0.05},
+    "动量成长": {"动量": 0.23, "成长": 0.23, "质量": 0.09, "价值": 0.09, "规模": 0.05, "低波动": 0.05, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.03, "红利": 0.05},
+    "价值质量": {"质量": 0.23, "价值": 0.23, "成长": 0.09, "动量": 0.09, "规模": 0.09, "低波动": 0.09, "交易活跃度": 0.05, "技术": 0.05, "舆情": 0.03, "红利": 0.05},
+    "低波防御": {"低波动": 0.23, "质量": 0.18, "交易活跃度": 0.14, "价值": 0.09, "规模": 0.09, "动量": 0.09, "成长": 0.05, "技术": 0.05, "舆情": 0.03, "红利": 0.05},
+    "等权": {**{s: 1.0 / 10 for s, _ in STYLE_FACTORS}, "舆情": 1.0 / 10, "红利": 1.0 / 10},
 }
 
 DEFAULT_PRESET = "去噪"
@@ -275,6 +284,38 @@ def _load_sentiment(engine) -> pl.DataFrame:
     return out
 
 
+_DIVIDEND_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_DIVIDEND_TTL_S = 3600.0 * 6
+
+
+def _load_dividend() -> pl.DataFrame:
+    """读东财 F10 分红 (经本地 aksource /dividend), 返回 symbol -> 每股股利_ttm。
+
+    股息率 = 每股股利_ttm / 收盘价, 由 _build_cross_section 在 join 后用 close 列算出。
+    aksource /dividend 全市场拉取较慢 (约 5400 只, 首次 ~2-3 分钟), 带 24h 缓存;
+    这里后端进程内再缓存 6 小时, 避免每次排名都穿透到 aksource。
+    """
+    import time as _time
+    if _DIVIDEND_CACHE["rows"] and _time.time() - _DIVIDEND_CACHE["last_ok"] < _DIVIDEND_TTL_S:
+        rows = _DIVIDEND_CACHE["rows"]
+    else:
+        try:
+            import httpx
+            with httpx.Client(trust_env=False, timeout=300.0) as client:
+                r = client.get("http://127.0.0.1:3021/dividend")
+                r.raise_for_status()
+                rows = (r.json() or {}).get("data") or []
+            _DIVIDEND_CACHE["rows"] = rows
+            _DIVIDEND_CACHE["last_ok"] = _time.time()
+        except Exception:  # noqa: BLE001
+            rows = _DIVIDEND_CACHE["rows"]
+    if not rows:
+        return pl.DataFrame()
+    return pl.DataFrame(rows).select(
+        [pl.col("symbol"), pl.col("每股股利_ttm").cast(pl.Float64)]
+    ).unique(subset=["symbol"], keep="last")
+
+
 def _compute_scores(
     df: pl.DataFrame, weights: dict[str, float], *, by_date: bool = False,
 ) -> pl.DataFrame:
@@ -330,11 +371,36 @@ def _compute_scores(
         else:
             df = df.with_columns(pl.lit(0.0).alias(f"_score_{SENTIMENT_STYLE}"))
 
+    # 红利风格得分 (股息率快照因子, 仅当日截面; by_date 历史回测无数据 → 全 0)
+    # 与舆情同属「快照截面因子」: z-score 后 clip ±3, 缺失 (无分红) 填 0 中性。
+    div_z_cols: list[str] = []
+    if by_date:
+        df = df.with_columns(pl.lit(0.0).alias(f"_score_{DIVIDEND_STYLE}"))
+    else:
+        for col, rev in DIVIDEND_FACTORS:
+            if col not in df.columns:
+                continue
+            z = f"_z_div_{col}"
+            df = df.with_columns(
+                ((pl.col(col) - pl.col(col).mean()) / pl.col(col).std()).clip(-3.0, 3.0).alias(z)
+            )
+            if rev:
+                df = df.with_columns((-pl.col(z)).alias(z))
+            div_z_cols.append(z)
+        if div_z_cols:
+            div = pl.mean_horizontal([pl.col(z) for z in div_z_cols])
+            df = df.with_columns(
+                pl.when(div.is_null()).then(0.0).otherwise(div).alias(f"_score_{DIVIDEND_STYLE}")
+            )
+        else:
+            df = df.with_columns(pl.lit(0.0).alias(f"_score_{DIVIDEND_STYLE}"))
+
     composite = pl.lit(0.0)
     for style, _ in STYLE_FACTORS:
         composite = composite + pl.col(f"_score_{style}") * weights.get(style, 0.0)
     composite = composite + pl.col(f"_score_{SENTIMENT_STYLE}") * weights.get(SENTIMENT_STYLE, 0.0)
-    return df.with_columns(composite.alias("composite_score")).drop(z_cols + sent_z_cols)
+    composite = composite + pl.col(f"_score_{DIVIDEND_STYLE}") * weights.get(DIVIDEND_STYLE, 0.0)
+    return df.with_columns(composite.alias("composite_score")).drop(z_cols + sent_z_cols + div_z_cols)
 
 
 def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFrame, str]:
@@ -354,6 +420,14 @@ def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFram
     sentiment = _load_sentiment(engine)
     if not sentiment.is_empty():
         cross = cross.join(sentiment, on="symbol", how="left")
+
+    # 附加红利子因子: 股息率 = 每股股利_ttm / 收盘价 (无分红的股票为 null)
+    dividend = _load_dividend()
+    if not dividend.is_empty():
+        cross = cross.join(dividend, on="symbol", how="left")
+        cross = cross.with_columns(
+            (pl.col("每股股利_ttm") / pl.col("close")).alias("dividend_yield")
+        )
 
     weights = _resolve_weights(preset)
     cross = _compute_scores(cross, weights)
@@ -416,7 +490,7 @@ def factor_rank(
     # 过滤后总数（未截断），供前端展示真实股票池大小；rows 仍按 limit 截断
     total = cross.height
 
-    style_names = [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE]
+    style_names = [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE, DIVIDEND_STYLE]
     cols = [
         "rank", "symbol", "name", "composite_score", "industry",
         "change_pct", "turnover_rate", "momentum_20d",
@@ -434,7 +508,7 @@ def factor_rank(
 @router.get("/presets")
 def list_presets():
     """返回所有权重方案（供前端下拉切换）。"""
-    return {"presets": WEIGHT_PRESETS, "default": DEFAULT_PRESET, "styles": [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE]}
+    return {"presets": WEIGHT_PRESETS, "default": DEFAULT_PRESET, "styles": [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE, DIVIDEND_STYLE]}
 
 
 @router.get("/industries")
@@ -1081,3 +1155,179 @@ def factor_live_stop(request: Request, account: str = Query(...)):
     cfg["enabled"] = False
     factor_live.save_live_config(data_dir, account, cfg)
     return {"account": account, "enabled": False}
+
+
+# ── 宏观流动性 (东财 datacenter 月频报表, 经本地 aksource /macro) ──────────
+# 宏观流动性不是截面因子 (无法给单只股票打 z-score), 而是「市场 beta / 风格切换」
+# 的择时参考: M2 同比加速 (放水) 通常利好权益 (风险偏好抬升、估值扩张), M2 收紧
+# (枯竭) 压制权益; M1-M2 剪刀差衡量资金活化程度 (剪刀差收窄/转正 = 资金活化、经济活跃)。
+# 这里把它作为独立端点暴露给前端做「宏观流动性看板」, 并在回放/绩效结论里作为
+# 区间宏观背景引用, 不做进截面因子权重。
+_MACRO_TTL_S = 3600.0 * 6
+_MACRO_CACHE: dict = {"rows": [], "last_ok": 0.0}
+
+
+def _load_macro_series() -> list[dict]:
+    """从本地 aksource /macro 拉取月频宏观序列 (带进程内缓存, 6 小时)。"""
+    import time as _time
+    if _MACRO_CACHE["rows"] and _time.time() - _MACRO_CACHE["last_ok"] < _MACRO_TTL_S:
+        return _MACRO_CACHE["rows"]
+    try:
+        import httpx
+        with httpx.Client(trust_env=False, timeout=15.0) as client:
+            r = client.get("http://127.0.0.1:3021/macro")
+            r.raise_for_status()
+            rows = (r.json() or {}).get("data") or []
+        if rows:
+            _MACRO_CACHE["rows"] = rows
+            _MACRO_CACHE["last_ok"] = _time.time()
+            return rows
+    except Exception:  # noqa: BLE001 — aksource 未起/不可达时回退缓存或空
+        pass
+    return _MACRO_CACHE["rows"]
+
+
+def _macro_regime(rows: list[dict]) -> dict:
+    """基于 M2 同比趋势与 M1-M2 剪刀差, 给出宏观流动性状态分类。
+
+    口径:
+      - M2 同比趋势: 最近 6 个月均值 vs 前 12 个月均值, 差 > +0.5pp = 加速放水
+        (宽松), < -0.5pp = 收紧, 否则 = 中性。
+      - 资金活化: M1同比 - M2同比 (剪刀差), 最近 3 个月均值 vs 前 12 个月均值,
+        差 > +0.5pp = 活化改善, < -0.5pp = 活化恶化, 否则 = 平稳。
+    """
+    valid = [r for r in rows if r.get("M2同比") is not None and r.get("M1同比") is not None]
+    if len(valid) < 18:
+        return {"regime": "数据不足", "m2_trend": None, "scissors": None,
+                "scissors_trend": None}
+
+    def _avg(seq: list[float]) -> float | None:
+        if not seq:
+            return None
+        return round(sum(seq) / len(seq), 4)
+
+    m2 = [float(r["M2同比"]) for r in valid]
+    m1 = [float(r["M1同比"]) for r in valid]
+    scissors = [m1[i] - m2[i] for i in range(len(valid))]
+
+    m2_recent = _avg(m2[-6:])
+    m2_prior = _avg(m2[-18:-6])
+    m2_trend = round((m2_recent or 0) - (m2_prior or 0), 4) if m2_recent is not None and m2_prior is not None else None
+
+    sc_recent = _avg(scissors[-3:])
+    sc_prior = _avg(scissors[-15:-3])
+    sc_trend = round((sc_recent or 0) - (sc_prior or 0), 4) if sc_recent is not None and sc_prior is not None else None
+
+    if m2_trend is None:
+        regime = "数据不足"
+    elif m2_trend > 0.5:
+        regime = "宽松(放水)"
+    elif m2_trend < -0.5:
+        regime = "收紧(枯竭)"
+    else:
+        regime = "中性"
+
+    return {
+        "regime": regime,
+        "m2_trend": m2_trend,
+        "scissors": round(scissors[-1], 4),
+        "scissors_trend": sc_trend,
+    }
+
+
+@router.get("/macro")
+def factor_macro():
+    """宏观流动性看板: M0/M1/M2 同比、CPI、GDP 同比月频序列 + 流动性状态分类。
+
+    数据经本地 aksource /macro (东财 datacenter 月频报表) 拉取, 约 19 年月频。
+    返回: series(月频序列) + latest(最新一期) + regime(流动性状态) + note(口径说明)。
+    """
+    rows = _load_macro_series()
+    if not rows:
+        return {"series": [], "latest": None, "regime": {"regime": "数据不可用"},
+                "note": "宏观数据源 (本地 aksource /macro) 不可达"}
+    # 取最近一期含货币数据 (M2同比 非空) 的月份
+    latest = next((r for r in reversed(rows) if r.get("M2同比") is not None), rows[-1])
+    regime = _macro_regime(rows)
+    # 供前端绘图的精简序列 (仅保留绘图所需字段, 降体积)
+    series = [
+        {"日期": r["日期"], "M2同比": r.get("M2同比"), "M1同比": r.get("M1同比"),
+         "M0同比": r.get("M0同比"), "CPI同比": r.get("CPI同比"), "GDP同比": r.get("GDP同比")}
+        for r in rows
+    ]
+    return {
+        "series": series,
+        "latest": latest,
+        "regime": regime,
+        "note": (
+            "宏观流动性为市场 beta / 风格切换的择时参考, 非截面因子。"
+            "M2 同比加速=放水(利好权益), 收紧=枯竭(压制权益); M1-M2 剪刀差收窄=资金活化改善。"
+            "社融/LPR 报表东财 datacenter 未公开, 暂以货币供应量(M0/M1/M2)+CPI+GDP 代理宏观流动性。"
+        ),
+    }
+
+
+# ── 黄金价格 / 避险情绪 (COMEX 黄金日K, 经本地 aksource /gold) ─────────────
+# 黄金是避险/实际利率代理, 与宏观流动性同属「市场 beta / 风格切换」的择时参考,
+# 非截面因子。金价上行(尤其 60 日动量显著为正)通常对应风险偏好回落、资金避险,
+# 纯多头组合应相应减配高 beta/题材, 增配银行/公用事业等防御。
+_GOLD_TTL_S = 3600.0 * 6
+_GOLD_CACHE: dict = {"rows": [], "last_ok": 0.0}
+
+
+def _load_gold_series() -> list[dict]:
+    """从本地 aksource /gold 拉 COMEX 黄金日K (带进程内缓存, 6 小时)。"""
+    import time as _time
+    if _GOLD_CACHE["rows"] and _time.time() - _GOLD_CACHE["last_ok"] < _GOLD_TTL_S:
+        return _GOLD_CACHE["rows"]
+    try:
+        import httpx
+        with httpx.Client(trust_env=False, timeout=15.0) as client:
+            r = client.get("http://127.0.0.1:3021/gold")
+            r.raise_for_status()
+            rows = (r.json() or {}).get("data") or []
+        if rows:
+            _GOLD_CACHE["rows"] = rows
+            _GOLD_CACHE["last_ok"] = _time.time()
+            return rows
+    except Exception:  # noqa: BLE001
+        pass
+    return _GOLD_CACHE["rows"]
+
+
+@router.get("/gold")
+def factor_gold():
+    """黄金/避险看板: COMEX 黄金日K 序列 + 避险情绪状态分类。
+
+    数据经本地 aksource /gold (新浪外盘期货) 拉取, 约 10 年日线。
+    避险状态按 60 日动量分档: > +5% = 避险升温, < -5% = 避险降温, 否则 = 中性。
+    """
+    rows = _load_gold_series()
+    if not rows:
+        return {"series": [], "latest": None, "regime": {"regime": "数据不可用"},
+                "note": "黄金数据源 (本地 aksource /gold) 不可达"}
+    latest = rows[-1]
+    m60 = latest.get("60日动量")
+    m20 = latest.get("20日动量")
+    if m60 is None:
+        regime = "数据不足"
+    elif m60 > 5.0:
+        regime = "避险升温"
+    elif m60 < -5.0:
+        regime = "避险降温"
+    else:
+        regime = "中性"
+    # 供前端绘图: 收盘 + 20/60 日动量 (日涨跌% 可选, 降体积只留绘图所需)
+    series = [
+        {"日期": r["日期"], "收盘": r.get("收盘"), "20日动量": r.get("20日动量"), "60日动量": r.get("60日动量")}
+        for r in rows
+    ]
+    return {
+        "series": series,
+        "latest": latest,
+        "regime": {"regime": regime, "m60": m60, "m20": m20},
+        "note": (
+            "黄金为避险/实际利率代理, 市场 beta / 风格切换择时参考, 非截面因子。"
+            "60 日动量显著为正=避险升温(减配高 beta/题材, 增配防御), 显著为负=避险降温。"
+        ),
+    }
