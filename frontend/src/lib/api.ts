@@ -377,7 +377,7 @@ export interface FactorRankRow {
   _score_价值: number | null
   _score_规模: number | null
   _score_低波动: number | null
-  _score_流动性: number | null
+  _score_交易活跃度: number | null
   _score_技术: number | null
   _score_舆情: number | null
 }
@@ -445,13 +445,14 @@ export interface FactorRankLiveTrade {
   amount: number
 }
 
-/** 实盘拟合 — 市场中性对冲结果 (alpha 的 beta 代理口径) */
+/** 实盘拟合 — 市场中性对冲结果 (alpha 的 beta 代理口径; ic/im 为真实股指期货对冲代理) */
 export interface FactorRankLiveHedged {
   label: string
   nav: { date: string; value: number }[]
   metrics: {
     days: number
     beta: number
+    discount_annual?: number
     total_return: number
     annual_return: number
     sharpe: number
@@ -481,6 +482,8 @@ export interface FactorRankLiveReplayResult {
   trade_count: number
   trades: FactorRankLiveTrade[]
   hedged: FactorRankLiveHedged
+  hedged_ic?: FactorRankLiveHedged
+  hedged_im?: FactorRankLiveHedged
 }
 
 /** 实盘拟合 — 历史回放 (多时间线对比) */

@@ -16,7 +16,7 @@ from app.api.backtest import _get_engine
 
 router = APIRouter(prefix="/api/factor-rank", tags=["factor-rank"])
 
-# 8 风格因子（参考 Barra CNE5：动量/质量/成长/价值/规模/低波动/流动性/技术）
+# 8 风格因子（参考 Barra CNE5：动量/质量/成长/价值/规模/低波动/交易活跃度/技术）
 STYLE_FACTORS: list[tuple[str, list[str]]] = [
     ("动量", ["change_pct", "momentum_20d", "momentum_60d", "momentum_120d", "rsi_14"]),
     ("质量", ["roe_latest", "gross_margin_latest", "net_margin_latest", "debt_ratio_latest"]),
@@ -24,7 +24,7 @@ STYLE_FACTORS: list[tuple[str, list[str]]] = [
     ("价值", ["pb_latest", "ep_latest"]),
     ("规模", ["log_float_mv"]),
     ("低波动", ["annual_vol_20d", "amplitude", "atr_14", "beta_60d"]),
-    ("流动性", ["turnover_rate", "vol_ratio_5d"]),
+    ("交易活跃度", ["turnover_rate", "vol_ratio_5d"]),
     ("技术", ["rsi_6", "rsi_24", "kdj_k", "kdj_d"]),
 ]
 
@@ -56,26 +56,26 @@ REVERSE_FACTORS = {
 # 多套权重方案（风格间加权、风格内等权；权重和 = 1.0）
 # 舆情为第 9 风格 (覆盖率低, 仅辅助), 初始权重 8%, 从其余风格匀出;
 # 后续由 /ic 端点按各风格 IC/IR 做数据驱动校准 (见任务「权重 IC 回测校准」)。
-# 2026-12-07 对标行业: 新增「行业对标」默认方案 —— 量价 55%(动量+技术+低波动+流动性)
+# 2026-12-07 对标行业: 新增「行业对标」默认方案 —— 量价 55%(动量+技术+低波动+交易活跃度)
 # + 基本面 35%(成长+质量+价值) + 另类 10%(舆情), 规模因子中性化(权重 0, 不赌小市值)。
 # 行业依据: 私募量价 60-90%/基本面 10-30%/另类 ~10%; 公募指增普遍「成长/质量/价值正暴露,
-# 波动率/流动性/Beta 负暴露, 规模中性化」(国金证券 2026 指增基金经理因子暴露统计)。
+# 波动率/交易活跃度/Beta 负暴露, 规模中性化」(国金证券 2026 指增基金经理因子暴露统计)。
 # 滚动 IC 校准(2026-12-07 /ic/rolling days=250 freq=month, 258交易日/14个自然月):
-# 流动性是唯一「稳定正信号」(方向一致 0.86/命中稳定 0.64), 故 10%→15%; 技术/成长全期 IC 弱/负
+# 交易活跃度是唯一「稳定正信号」(方向一致 0.86/命中稳定 0.64), 故 10%→15%; 技术/成长全期 IC 弱/负
 # 且分段不稳定, 各匀 3%/2% 出来; 其余维持行业先验, 规模仍中性化。
 WEIGHT_PRESETS: dict[str, dict[str, float]] = {
     # 去噪(2026-12-07 /ic days=250, 258交易日 IC_IR): 质量0.018/价值0.024/技术0.016≈0 纯噪声,
-    # 成长-0.062/规模-0.031 负(反向噪声) → 权重全归 0 停用; 只留有信号的流动性0.313/动量0.068/低波动0.057,
+    # 成长-0.062/规模-0.031 负(反向噪声) → 权重全归 0 停用; 只留有信号的交易活跃度0.313/动量0.068/低波动0.057,
     # 按正 IC_IR 归一化到 90% + 舆情另类 10%。规模原已中性化, 一并停用。
-    "去噪": {"流动性": 0.64, "动量": 0.14, "低波动": 0.12, "质量": 0.0, "成长": 0.0, "价值": 0.0, "规模": 0.0, "技术": 0.0, "舆情": 0.10},
-    "行业对标": {"动量": 0.18, "技术": 0.12, "低波动": 0.12, "流动性": 0.15, "成长": 0.11, "质量": 0.12, "价值": 0.10, "规模": 0.0, "舆情": 0.10},
-    # 数据校准(2026-12-07 /ic days=120, 258交易日): 按 IC_IR 收缩校准 —— 流动性 IC_IR 0.31 最强(cap 25%),
+    "去噪": {"交易活跃度": 0.64, "动量": 0.14, "低波动": 0.12, "质量": 0.0, "成长": 0.0, "价值": 0.0, "规模": 0.0, "技术": 0.0, "舆情": 0.10},
+    "行业对标": {"动量": 0.18, "技术": 0.12, "低波动": 0.12, "交易活跃度": 0.15, "成长": 0.11, "质量": 0.12, "价值": 0.10, "规模": 0.0, "舆情": 0.10},
+    # 数据校准(2026-12-07 /ic days=120, 258交易日): 按 IC_IR 收缩校准 —— 交易活跃度 IC_IR 0.31 最强(cap 25%),
     # 动量/低波动次之; 成长 IC_IR -0.06 负(降观察仓), 规模 IC_IR -0.03 负(中性化确认); 质量/价值/技术 IC 弱降权。
-    "数据校准": {"流动性": 0.25, "动量": 0.20, "低波动": 0.12, "质量": 0.09, "价值": 0.09, "技术": 0.08, "成长": 0.07, "规模": 0.0, "舆情": 0.10},
-    "均衡": {"动量": 0.14, "质量": 0.14, "成长": 0.14, "价值": 0.14, "规模": 0.09, "低波动": 0.09, "流动性": 0.09, "技术": 0.09, "舆情": 0.08},
-    "动量成长": {"动量": 0.23, "成长": 0.23, "质量": 0.09, "价值": 0.09, "规模": 0.05, "低波动": 0.05, "流动性": 0.09, "技术": 0.09, "舆情": 0.08},
-    "价值质量": {"质量": 0.23, "价值": 0.23, "成长": 0.09, "动量": 0.09, "规模": 0.09, "低波动": 0.09, "流动性": 0.05, "技术": 0.05, "舆情": 0.08},
-    "低波防御": {"低波动": 0.23, "质量": 0.18, "流动性": 0.14, "价值": 0.09, "规模": 0.09, "动量": 0.09, "成长": 0.05, "技术": 0.05, "舆情": 0.08},
+    "数据校准": {"交易活跃度": 0.25, "动量": 0.20, "低波动": 0.12, "质量": 0.09, "价值": 0.09, "技术": 0.08, "成长": 0.07, "规模": 0.0, "舆情": 0.10},
+    "均衡": {"动量": 0.14, "质量": 0.14, "成长": 0.14, "价值": 0.14, "规模": 0.09, "低波动": 0.09, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.08},
+    "动量成长": {"动量": 0.23, "成长": 0.23, "质量": 0.09, "价值": 0.09, "规模": 0.05, "低波动": 0.05, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.08},
+    "价值质量": {"质量": 0.23, "价值": 0.23, "成长": 0.09, "动量": 0.09, "规模": 0.09, "低波动": 0.09, "交易活跃度": 0.05, "技术": 0.05, "舆情": 0.08},
+    "低波防御": {"低波动": 0.23, "质量": 0.18, "交易活跃度": 0.14, "价值": 0.09, "规模": 0.09, "动量": 0.09, "成长": 0.05, "技术": 0.05, "舆情": 0.08},
     "等权": {**{s: 1.0 / 9 for s, _ in STYLE_FACTORS}, "舆情": 1.0 / 9},
 }
 
@@ -707,7 +707,7 @@ def factor_ic_rolling(
     """滚动 IC 稳定性分析：把逐日截面 IC 按自然月/季度切片，输出每个因子逐段 IC 均值与命中率。
 
     单窗口全期 IC/IR 易被某一段行情主导而失真；分段看每个因子是否「每段同向」，
-    才能区分真信号与靠少数窗口撑起来的噪声。重点验证流动性等被数据校准高配的因子。
+    才能区分真信号与靠少数窗口撑起来的噪声。重点验证交易活跃度等被数据校准高配的因子。
 
     判定口径:
       pos_ratio = ic_mean > 0 的段占比（方向一致性）
@@ -851,6 +851,60 @@ def _load_live_panel(request: Request, days: int, preset: str | None) -> pl.Data
     return panel.select(["symbol", "date", "open", "close", "composite_score"])
 
 
+# 真实股指期货对冲基准: IC=中证500(000905.SH), IM=中证1000(000852.SH), IF=沪深300(000300.SH)。
+# 组合为全市场截面选股、无市值约束, 去噪后偏中小盘, 故主用 IC/IM。
+INDEX_HEDGE_SPECS: list[tuple[str, str, float]] = [
+    ("hedged_ic", "000905.SH", 0.10),   # 中证500 / IC, 年化贴水假设 10%
+    ("hedged_im", "000852.SH", 0.12),   # 中证1000 / IM, 年化贴水假设 12%
+]
+
+
+def _load_index_nav_aligned(request: Request, symbol: str, dates: list[str]) -> list[dict]:
+    """加载指定指数日线, 严格对齐到 dates 交易日序列, 返回归一净值 [{date, value}]。
+
+    dates 为回放面板的交易日序列 (升序, ISO)。指数日线读 kline_index_daily,
+    缺失交易日向前填充 (停牌/缺分区时不产生错位)。首日有效 close 归一为 1.0。
+    数据缺失 (指数未同步) 返回 []。
+    """
+    from datetime import date as _date
+
+    if not dates:
+        return []
+    repo = request.app.state.repo
+    try:
+        start = _date.fromisoformat(dates[0])
+        end = _date.fromisoformat(dates[-1])
+        df = repo.get_index_daily(symbol, start, end, columns=["date", "close"])
+    except Exception:  # noqa: BLE001
+        return []
+    if df.is_empty() or "close" not in df.columns:
+        return []
+    df = df.sort("date").with_columns(pl.col("date").cast(pl.Utf8).alias("_ds"))
+    close_map: dict[str, float] = {}
+    for row in df.to_dicts():
+        ds = str(row["_ds"])[:10]
+        c = row["close"]
+        if c is not None and c > 0:
+            close_map[ds] = float(c)
+    # 前向填充缺失日
+    filled: list[float | None] = []
+    last: float | None = None
+    for ds in dates:
+        c = close_map.get(ds)
+        if c is None:
+            filled.append(last)
+        else:
+            last = c
+            filled.append(c)
+    first = next((c for c in filled if c is not None), None)
+    if first is None:
+        return []
+    return [
+        {"date": dates[i], "value": round((c if c is not None else first) / first, 6)}
+        for i, c in enumerate(filled)
+    ]
+
+
 @router.post("/live/replay")
 def factor_live_replay(request: Request, body: LiveReplayModel):
     """历史回放拟合: 纯多头 top N 组合, 真实口径 (佣金/印花税/滑点/T+1 开盘成交/涨跌停过滤)。
@@ -887,7 +941,7 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
             {**t, "name": sym2name.get(t["symbol"], t["symbol"])}
             for t in r["trades"]
         ]
-        results.append({
+        entry: dict = {
             "label": tl.label or f"调仓{tl.rebalance}日/持有{tl.holding}日",
             "rebalance": tl.rebalance,
             "holding": tl.holding,
@@ -897,7 +951,17 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
             "trade_count": len(trades),
             "trades": trades,
             "hedged": factor_live.hedge_series(r["nav"], r["benchmark"]),
-        })
+        }
+        # 真实股指期货对冲 (IC/IM): 指数日线已同步则输出, 含贴水成本
+        dates = [x["date"] for x in r["nav"]]
+        for key, sym, disc in INDEX_HEDGE_SPECS:
+            idx_nav = _load_index_nav_aligned(request, sym, dates)
+            if idx_nav:
+                entry[key] = factor_live.hedge_series(
+                    r["nav"], idx_nav, discount_annual=disc,
+                    label=f"市场中性({sym[:6]}对冲)",
+                )
+        results.append(entry)
 
     return {
         "results": results,
@@ -905,7 +969,7 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
         "top_n": body.top_n,
         "initial_cash": body.initial_cash,
         "weights": _resolve_weights(body.preset),
-        "note": "纯多头口径: 佣金万2.5/印花税千1(卖)/滑点5bps, T+1开盘成交, 一字涨跌停不可成交; 换仓制(holding=0)每次调仓全换。hedged=市场中性合成(对冲后日收益=多头−全市场等权), 为 alpha 的 beta 代理口径, 真实落地需股指期货(IC/IM)替代。",
+        "note": "纯多头口径: 佣金万2.5/印花税千1(卖)/滑点5bps, T+1开盘成交, 一字涨跌停不可成交; 换仓制(holding=0)每次调仓全换。hedged=市场中性合成(对冲后日收益=多头−全市场等权), 为 alpha 的 beta 代理口径。hedged_ic/hedged_im=真实股指期货对冲代理(做空中证500/中证1000), 年化贴水分别按10%/12%假设摊销, 实际需查实时基差。",
     }
 
 

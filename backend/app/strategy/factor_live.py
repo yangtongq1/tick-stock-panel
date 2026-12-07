@@ -258,12 +258,16 @@ def hedge_series(
     *,
     beta: float = 1.0,
     label: str = "市场中性(对冲后)",
+    discount_annual: float = 0.0,
 ) -> dict[str, Any]:
-    """市场中性合成净值: 对冲后日收益 = 多头日收益 − beta × 市场日收益。
+    """市场中性合成净值: 对冲后日收益 = 多头日收益 − beta × 市场日收益 − 贴水日成本。
 
     把「纯多头绝对收益」折算成「对冲掉市场 beta 后的超额收益(alpha 代理)」。
-    市场代理默认用 benchmark_series(全市场等权), 等价于做空等额市场组合;
-    A 股无个股做空, 真实落地需股指期货(IC/IM)替代, 此处为 beta 代理口径。
+    - 市场代理为全市场等权 (benchmark_series) 时, discount_annual 应取 0 —— 这是
+      beta 代理口径, 非真实可赚收益;
+    - 市场代理为真实股指期货对应指数 (中证500/IC、中证1000/IM) 时, discount_annual
+      应填年化贴水率 (如 0.10=10%), 代表做空 IC/IM 承担的基差收敛成本 + 展期摩擦。
+      贴水按日摊销: 日成本 = discount_annual / 252。
     返回 {label, nav, metrics}。
     """
     if not nav_series or len(nav_series) < 2:
@@ -276,11 +280,12 @@ def hedge_series(
 
     lr = np.diff(nv) / nv[:-1]           # 多头日收益
     mr = np.diff(bm) / bm[:-1]           # 市场日收益
-    h = lr - beta * mr                   # 对冲后日收益 (超额)
+    daily_cost = discount_annual / 252.0 if discount_annual else 0.0
+    h = lr - beta * mr - daily_cost      # 对冲后日收益 (超额 − 贴水成本)
     hnav = np.concatenate([[1.0], np.cumprod(1.0 + h)])
 
     nav = [{"date": d, "value": round(float(v), 6)} for d, v in zip(dates, hnav)]
-    metrics: dict[str, Any] = {"days": int(len(h)), "beta": beta}
+    metrics: dict[str, Any] = {"days": int(len(h)), "beta": beta, "discount_annual": round(float(discount_annual), 4)}
     metrics["total_return"] = round(float(hnav[-1] - 1.0), 4)
     metrics["annual_return"] = round(float(hnav[-1] ** (252.0 / max(len(h), 1)) - 1.0), 4)
     mu = float(np.mean(h))

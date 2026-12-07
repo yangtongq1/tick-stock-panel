@@ -140,14 +140,22 @@ def sync_index_instruments(request: Request):
 def sync_index_daily(
     request: Request,
     days: int = Query(365, ge=30, le=5000),
+    symbols: Optional[str] = Query(None, description="逗号分隔的指数代码(如 000905.SH,000852.SH), 缺省同步全量"),
 ):
-    """同步指数日K到独立 parquet。"""
+    """同步指数日K到独立 parquet。
+
+    symbols 非空时只同步指定指数 (跳过 instruments 全量), 用于补中证500/1000等
+    对冲基准的日线; 缺省仍同步 instruments_index 全量。
+    """
     repo = request.app.state.repo
     capset = request.app.state.capabilities
-    if not capset.has(Cap.KLINE_DAILY_BATCH):
-        raise HTTPException(status_code=403, detail="需要 Pro+ 权限 (batch K-line)")
+    symbols_override = None
+    if symbols:
+        symbols_override = [s.strip() for s in symbols.split(",") if s.strip()]
     end = datetime.now()
     start = end - timedelta(days=days)
-    count = index_sync.sync_index_instruments(repo)
-    rows = index_sync.sync_and_persist_index_daily(repo, capset, start_date=start, end_date=end)
-    return {"status": "ok", "index_count": count, "rows_written": rows}
+    count = 0 if symbols_override else index_sync.sync_index_instruments(repo)
+    rows = index_sync.sync_and_persist_index_daily(
+        repo, capset, start_date=start, end_date=end, symbols_override=symbols_override,
+    )
+    return {"status": "ok", "index_count": count, "rows_written": rows, "symbols": symbols_override}

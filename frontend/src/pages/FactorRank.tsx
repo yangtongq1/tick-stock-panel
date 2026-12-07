@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { RefreshCw, Filter, Play, Rocket } from 'lucide-react'
 import * as echarts from 'echarts'
-import { api, type FactorRankRow, type FactorRankPerformance, type FactorRankICRolling, type FactorRankLiveReplayResult, type FactorRankLiveTimeline } from '@/lib/api'
+import { api, type FactorRankRow, type FactorRankPerformance, type FactorRankICRolling, type FactorRankLiveReplayResult, type FactorRankLiveHedged, type FactorRankLiveTimeline } from '@/lib/api'
 import { PageHeader } from '@/components/PageHeader'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { useChartTheme } from '@/lib/theme'
@@ -35,14 +35,14 @@ function pctColor(v: number | null | undefined) {
   return 'text-muted'
 }
 
-const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_流动性' | '_score_技术' | '_score_舆情'>; label: string }[] = [
+const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_交易活跃度' | '_score_技术' | '_score_舆情'>; label: string }[] = [
   { key: '_score_动量', label: '动量' },
   { key: '_score_质量', label: '质量' },
   { key: '_score_成长', label: '成长' },
   { key: '_score_价值', label: '价值' },
   { key: '_score_规模', label: '规模' },
   { key: '_score_低波动', label: '低波动' },
-  { key: '_score_流动性', label: '流动性' },
+  { key: '_score_交易活跃度', label: '交易活跃度' },
   { key: '_score_技术', label: '技术' },
   { key: '_score_舆情', label: '舆情' },
 ]
@@ -209,18 +209,28 @@ const LIVE_TIMELINES: FactorRankLiveTimeline[] = [
 
 const LIVE_COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899']
 
-function LiveChart({ results, mode = 'long' }: { results: FactorRankLiveReplayResult[]; mode?: 'long' | 'hedged' }) {
+type HedgeMode = 'long' | 'hedged' | 'hedged_ic' | 'hedged_im'
+
+// 按对冲模式取对应净值/指标对象 (ic/im 指数未同步时后端不返回 → null)
+function hedgeOf(r: FactorRankLiveReplayResult, mode: HedgeMode): FactorRankLiveHedged | null {
+  if (mode === 'hedged') return r.hedged
+  if (mode === 'hedged_ic') return r.hedged_ic ?? null
+  if (mode === 'hedged_im') return r.hedged_im ?? null
+  return null
+}
+
+function LiveChart({ results, mode = 'long' }: { results: FactorRankLiveReplayResult[]; mode?: HedgeMode }) {
   const ref = useRef<HTMLDivElement>(null)
   const t = useChartTheme()
 
   useEffect(() => {
     if (!ref.current || results.length === 0) return
-    const firstNav = mode === 'hedged' ? results[0].hedged.nav : results[0].nav
+    const firstNav = mode === 'long' ? results[0].nav : (hedgeOf(results[0], mode)?.nav ?? [])
     if (!firstNav.length) return
     const chart = echarts.init(ref.current)
     const dates = firstNav.map(p => p.date.slice(5))
     const series: any[] = results.map((r, i) => {
-      const nav = mode === 'hedged' ? r.hedged.nav : r.nav
+      const nav = mode === 'long' ? r.nav : (hedgeOf(r, mode)?.nav ?? [])
       return {
         name: r.label,
         type: 'line',
@@ -287,7 +297,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
   const [holding, setHolding] = useState(0)
   const [sizeValue, setSizeValue] = useState(50_000)
   const [tradeTimeline, setTradeTimeline] = useState(0)
-  const [hedgeMode, setHedgeMode] = useState<'long' | 'hedged'>('long')
+  const [hedgeMode, setHedgeMode] = useState<HedgeMode>('long')
 
   const replay = useMutation({
     mutationFn: () => api.factorRankLiveReplay({
@@ -387,7 +397,21 @@ function LiveFitPanel({ preset }: { preset: string }) {
                 onClick={() => setHedgeMode('hedged')}
                 className={cn('rounded px-2 py-0.5 text-[11px]', hedgeMode === 'hedged' ? 'bg-primary text-primary-foreground' : 'text-muted hover:text-foreground')}
               >
-                市场中性(对冲后)
+                中性(等权代理)
+              </button>
+              <button
+                onClick={() => setHedgeMode('hedged_ic')}
+                disabled={!replayData.results[0]?.hedged_ic}
+                className={cn('rounded px-2 py-0.5 text-[11px]', hedgeMode === 'hedged_ic' ? 'bg-primary text-primary-foreground' : 'text-muted hover:text-foreground', !replayData.results[0]?.hedged_ic && 'opacity-40')}
+              >
+                中性(IC)
+              </button>
+              <button
+                onClick={() => setHedgeMode('hedged_im')}
+                disabled={!replayData.results[0]?.hedged_im}
+                className={cn('rounded px-2 py-0.5 text-[11px]', hedgeMode === 'hedged_im' ? 'bg-primary text-primary-foreground' : 'text-muted hover:text-foreground', !replayData.results[0]?.hedged_im && 'opacity-40')}
+              >
+                中性(IM)
               </button>
             </div>
           </div>
@@ -413,7 +437,8 @@ function LiveFitPanel({ preset }: { preset: string }) {
               </thead>
               <tbody>
                 {replayData.results.map(r => {
-                  const mm = hedgeMode === 'hedged' ? r.hedged.metrics : r.metrics
+                  const hd = hedgeMode === 'long' ? null : hedgeOf(r, hedgeMode)
+                  const mm = hd ? hd.metrics : r.metrics
                   return (
                     <tr key={r.label} className="border-b border-border/50">
                       <td className="px-2 py-1.5 text-secondary">{r.label}</td>
@@ -437,6 +462,16 @@ function LiveFitPanel({ preset }: { preset: string }) {
           {hedgeMode === 'hedged' && (
             <p className="mt-2 text-[10px] text-muted">
               市场中性口径：对冲后日收益 = 纯多头日收益 − 全市场等权日收益（beta 代理，非真实股指期货）。净值 &gt;1.0 表示有正超额 alpha。
+            </p>
+          )}
+          {hedgeMode === 'hedged_ic' && (
+            <p className="mt-2 text-[10px] text-muted">
+              IC 对冲：做空中证500(000905)，对冲后日收益 = 多头 − 中证500收益 − 年化贴水(10% 假设摊销)。贴水为经验值，实际需查实时基差；保证金/展期摩擦未计入。
+            </p>
+          )}
+          {hedgeMode === 'hedged_im' && (
+            <p className="mt-2 text-[10px] text-muted">
+              IM 对冲：做空中证1000(000852)，对冲后日收益 = 多头 − 中证1000收益 − 年化贴水(12% 假设摊销)。贴水为经验值，实际需查实时基差；保证金/展期摩擦未计入。
             </p>
           )}
           {/* 买卖成交记录明细 */}
@@ -642,7 +677,7 @@ export function FactorRank() {
     <div className="flex min-h-full flex-col gap-4 p-4 md:p-6">
       <PageHeader
         title="量化投研排名"
-        subtitle="多因子综合评分 · 9 风格因子加权（动量/质量/成长/价值/规模/低波动/流动性/技术/舆情）"
+        subtitle="多因子综合评分 · 9 风格因子加权（动量/质量/成长/价值/规模/低波动/交易活跃度/技术/舆情）"
         titleExtra={data?.data_date ? (
           <span className="rounded-md bg-info/10 px-2 py-0.5 text-[10px] text-info">{data.data_date}</span>
         ) : undefined}
@@ -862,7 +897,7 @@ export function FactorRank() {
       </div>
 
       <p className="text-[10px] text-muted">
-        综合得分 = 风格因子加权（默认「去噪」方案：仅流动性/动量/低波动 + 舆情，其余噪声因子权重已归零，见上方「风格权重」或切换预设），风格内因子等权、截面 z 分标准化。舆情因子来自人气榜与研报评级，覆盖率有限、缺失填中性。点击任意一行可查看个股日K与成交详情。
+        综合得分 = 风格因子加权（默认「去噪」方案：仅交易活跃度/动量/低波动 + 舆情，其余噪声因子权重已归零，见上方「风格权重」或切换预设），风格内因子等权、截面 z 分标准化。舆情因子来自人气榜与研报评级，覆盖率有限、缺失填中性。点击任意一行可查看个股日K与成交详情。
       </p>
 
       <StockPreviewDialog
