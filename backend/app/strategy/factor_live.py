@@ -142,7 +142,11 @@ def replay_long(
                 proceeds = _sell_proceeds(pos["qty"], price, commission_pct, stamp_tax_pct)
                 cash += proceeds
                 total_sell += proceeds
-                trades.append({"date": ds, "symbol": sym, "side": "sell", "qty": pos["qty"], "price": round(price, 4)})
+                trades.append({
+                    "date": ds, "symbol": sym, "side": "sell",
+                    "qty": pos["qty"], "price": round(price, 4),
+                    "amount": round(pos["qty"] * price, 2),
+                })
                 positions.pop(sym, None)
             pending_sells = []
 
@@ -171,7 +175,11 @@ def replay_long(
                 cash -= cost
                 total_buy += cost
                 positions[sym] = {"qty": qty, "cost": cost, "buy_idx": i}
-                trades.append({"date": ds, "symbol": sym, "side": "buy", "qty": qty, "price": round(price, 4)})
+                trades.append({
+                    "date": ds, "symbol": sym, "side": "buy",
+                    "qty": qty, "price": round(price, 4),
+                    "amount": round(qty * price, 2),
+                })
                 slots_left -= 1
             pending_buys = []
 

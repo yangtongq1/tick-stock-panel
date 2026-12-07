@@ -271,6 +271,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
   const [rebalance, setRebalance] = useState(5)
   const [holding, setHolding] = useState(0)
   const [sizeValue, setSizeValue] = useState(50_000)
+  const [tradeTimeline, setTradeTimeline] = useState(0)
 
   const replay = useMutation({
     mutationFn: () => api.factorRankLiveReplay({
@@ -390,6 +391,57 @@ function LiveFitPanel({ preset }: { preset: string }) {
               </tbody>
             </table>
           </div>
+          {/* 买卖成交记录明细 */}
+          {replayData.results.length > 0 && (
+            <div className="mt-4 border-t border-border/50 pt-3">
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-secondary">买卖成交记录</span>
+                <select
+                  value={tradeTimeline}
+                  onChange={e => setTradeTimeline(Number(e.target.value))}
+                  className="rounded-md border border-border bg-base px-2 py-1 text-foreground"
+                >
+                  {replayData.results.map((r, i) => (
+                    <option key={r.label} value={i}>{r.label}</option>
+                  ))}
+                </select>
+                <span className="text-[10px] text-muted">共 {replayData.results[tradeTimeline]?.trades.length ?? 0} 笔</span>
+              </div>
+              <div className="max-h-64 overflow-y-auto">
+                <table className="w-full text-[11px]">
+                  <thead>
+                    <tr className="sticky top-0 border-b border-border bg-base text-left text-[10px] text-muted">
+                      <th className="px-2 py-1.5 font-normal">日期</th>
+                      <th className="px-2 py-1.5 font-normal">方向</th>
+                      <th className="px-2 py-1.5 font-normal">代码</th>
+                      <th className="px-2 py-1.5 font-normal">名称</th>
+                      <th className="px-2 py-1.5 text-right font-normal">数量(股)</th>
+                      <th className="px-2 py-1.5 text-right font-normal">成交价</th>
+                      <th className="px-2 py-1.5 text-right font-normal">成交额</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(replayData.results[tradeTimeline]?.trades ?? []).slice(0, 200).map((t, i) => (
+                      <tr key={`${t.date}-${t.symbol}-${t.side}-${i}`} className="border-b border-border/50">
+                        <td className="px-2 py-1.5 font-mono text-secondary">{t.date}</td>
+                        <td className={cn('px-2 py-1.5 font-medium', t.side === 'buy' ? 'text-red-500' : 'text-emerald-500')}>
+                          {t.side === 'buy' ? '买入' : '卖出'}
+                        </td>
+                        <td className="px-2 py-1.5 font-mono">{t.symbol}</td>
+                        <td className="px-2 py-1.5">{t.name}</td>
+                        <td className="px-2 py-1.5 text-right font-mono">{t.qty.toLocaleString()}</td>
+                        <td className="px-2 py-1.5 text-right font-mono">{t.price.toFixed(2)}</td>
+                        <td className="px-2 py-1.5 text-right font-mono">{t.amount.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {(replayData.results[tradeTimeline]?.trades.length ?? 0) > 200 && (
+                <p className="mt-1 text-[10px] text-muted">仅展示前 200 笔，共 {replayData.results[tradeTimeline].trades.length} 笔</p>
+              )}
+            </div>
+          )}
           <p className="mt-2 text-[10px] text-muted">{replayData.note}</p>
         </div>
       )}

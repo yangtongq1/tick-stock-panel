@@ -808,6 +808,12 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
         LiveTimelineModel(label="周频换仓", rebalance=5, holding=0),
         LiveTimelineModel(label="月频换仓", rebalance=21, holding=0),
     ]
+    # 股票名称映射 (成交记录展示用)
+    name_map = _load_name_map(_get_engine(request))
+    sym2name: dict[str, str] = {}
+    if not name_map.is_empty():
+        sym2name = dict(zip(name_map["symbol"].to_list(), name_map["name"].to_list(), strict=False))
+
     results = []
     for tl in timelines:
         r = factor_live.replay_long(
@@ -817,6 +823,10 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
             holding_days=tl.holding,
             initial_cash=body.initial_cash,
         )
+        trades = [
+            {**t, "name": sym2name.get(t["symbol"], t["symbol"])}
+            for t in r["trades"]
+        ]
         results.append({
             "label": tl.label or f"调仓{tl.rebalance}日/持有{tl.holding}日",
             "rebalance": tl.rebalance,
@@ -824,7 +834,8 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
             "nav": r["nav"],
             "benchmark": r["benchmark"],
             "metrics": r["metrics"],
-            "trade_count": len(r["trades"]),
+            "trade_count": len(trades),
+            "trades": trades,
         })
 
     return {

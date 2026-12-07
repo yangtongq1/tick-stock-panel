@@ -434,6 +434,17 @@ export interface FactorRankLiveTimeline {
   holding: number
 }
 
+/** 实盘拟合 — 单笔成交记录 */
+export interface FactorRankLiveTrade {
+  date: string
+  symbol: string
+  name: string
+  side: 'buy' | 'sell'
+  qty: number
+  price: number
+  amount: number
+}
+
 /** 实盘拟合 — 单条时间线回放结果 */
 export interface FactorRankLiveReplayResult {
   label: string
@@ -453,6 +464,7 @@ export interface FactorRankLiveReplayResult {
     trade_count: number
   }
   trade_count: number
+  trades: FactorRankLiveTrade[]
 }
 
 /** 实盘拟合 — 历史回放 (多时间线对比) */
