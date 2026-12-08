@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "preset": "低波防御",
+  "top_n": 20,
+  "rebalance_days": 5,
+  "holding_days": 0,
+  "size_value": 100000.0,
+  "order_type": "next_open",
+  "last_rebalance_date": "2026-12-08",
+  "created_at": "2026-12-08T12:36:34.771580"
+}

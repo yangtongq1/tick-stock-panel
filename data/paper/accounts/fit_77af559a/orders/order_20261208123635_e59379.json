@@ -1,0 +1,17 @@
+{
+  "id": "order_20261208123635_e59379",
+  "symbol": "605098.SH",
+  "asset_type": "stock",
+  "side": "buy",
+  "qty": 1700,
+  "order_type": "next_open",
+  "status": "pending",
+  "ref_price": 56.66,
+  "postponed": 0,
+  "source": "factor_live",
+  "created_at": "2026-12-08T12:36:35.803083+08:00",
+  "filled_at": null,
+  "fill_price": null,
+  "fees": null,
+  "reason": null
+}

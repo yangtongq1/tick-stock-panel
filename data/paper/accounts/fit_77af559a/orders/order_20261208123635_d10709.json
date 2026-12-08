@@ -1,0 +1,17 @@
+{
+  "id": "order_20261208123635_d10709",
+  "symbol": "688197.SH",
+  "asset_type": "stock",
+  "side": "buy",
+  "qty": 3400,
+  "order_type": "next_open",
+  "status": "pending",
+  "ref_price": 29.35,
+  "postponed": 0,
+  "source": "factor_live",
+  "created_at": "2026-12-08T12:36:35.761077+08:00",
+  "filled_at": null,
+  "fill_price": null,
+  "fees": null,
+  "reason": null
+}
