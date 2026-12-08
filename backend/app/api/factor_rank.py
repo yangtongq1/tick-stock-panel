@@ -16,16 +16,17 @@ from app.api.backtest import _get_engine
 
 router = APIRouter(prefix="/api/factor-rank", tags=["factor-rank"])
 
-# 8 风格因子（参考 Barra CNE5：动量/质量/成长/价值/规模/低波动/交易活跃度/技术）
+# 5 风格因子（2026-12-08 子因子级 IC 诊断后精简：删除 17 个纯噪声/负信号子因子）。
+# 原 8 风格（动量/质量/成长/价值/规模/低波动/交易活跃度/技术）删去成长/规模/技术 3 个整风格：
+# 技术指标(rsi/kdj)全噪声、成长(营收/净利增速)负信号(成长陷阱)、规模(log_float_mv)负且不稳。
+# 保留风格内只留有信号的子因子：动量只留 change_pct(短期反转)、质量只留 debt_ratio(低负债)、
+# 价值只留 pb(低PB)、低波动留 annual_vol+amplitude(低波动低振幅)、交易活跃度两因子全保留。
 STYLE_FACTORS: list[tuple[str, list[str]]] = [
-    ("动量", ["change_pct", "momentum_20d", "momentum_60d", "momentum_120d", "rsi_14"]),
-    ("质量", ["roe_latest", "gross_margin_latest", "net_margin_latest", "debt_ratio_latest"]),
-    ("成长", ["revenue_yoy_latest", "net_income_yoy_latest"]),
-    ("价值", ["pb_latest", "ep_latest"]),
-    ("规模", ["log_float_mv"]),
-    ("低波动", ["annual_vol_20d", "amplitude", "atr_14", "beta_60d"]),
+    ("动量", ["change_pct"]),
+    ("质量", ["debt_ratio_latest"]),
+    ("价值", ["pb_latest"]),
+    ("低波动", ["annual_vol_20d", "amplitude"]),
     ("交易活跃度", ["turnover_rate", "vol_ratio_5d"]),
-    ("技术", ["rsi_6", "rsi_24", "kdj_k", "kdj_d"]),
 ]
 
 # 舆情风格因子：纯情绪/关注度。数据来自 ext_data 快照表（人气榜 + 股吧情绪），不在因子面板里，
@@ -106,85 +107,45 @@ _CHIP_DISCLOSE_LAG_DAYS = 45
 # 全部风格名（8 基础 + 6 快照），顺序即展示顺序。
 ALL_STYLES: list[str] = [s for s, _ in STYLE_FACTORS] + [s for s, _ in SNAPSHOT_STYLES]
 
-# 动态合成因子（z-score 前由基础因子算出）：盈利收益率 EP = ROE / PB
-DYNAMIC_FACTORS: dict[str, str] = {"ep_latest": "roe_latest / pb_latest"}
+# 动态合成因子（z-score 前由基础因子算出）：ep_latest(=roe/pb)、beta_60d 已随噪声子因子删除而清空。
+DYNAMIC_FACTORS: dict[str, str] = {}
 
-# 滚动回归动态因子（需历史 close 序列，见 _add_beta_60d）
-ROLLING_FACTORS: frozenset[str] = frozenset({"beta_60d"})
+# 滚动回归动态因子（需历史 close 序列）：beta_60d 已删除。
+ROLLING_FACTORS: frozenset[str] = frozenset()
 
 # 反向因子（数值越小越优）：z-score 后取负号
 REVERSE_FACTORS = {
-    "debt_ratio_latest", "pb_latest", "log_float_mv", "annual_vol_20d",
-    "amplitude", "atr_14", "turnover_rate", "vol_ratio_5d", "beta_60d",
+    "debt_ratio_latest", "pb_latest", "annual_vol_20d",
+    "amplitude", "turnover_rate", "vol_ratio_5d",
 }
 
 # 多套权重方案（风格间加权、风格内等权；权重和 = 1.0）
-# 舆情为第 9 风格 (覆盖率低, 仅辅助), 初始权重 8%, 从其余风格匀出;
-# 后续由 /ic 端点按各风格 IC/IR 做数据驱动校准 (见任务「权重 IC 回测校准」)。
-# 2026-12-07 对标行业: 新增「行业对标」默认方案 —— 量价 55%(动量+技术+低波动+交易活跃度)
-# + 基本面 35%(成长+质量+价值) + 另类 10%(舆情), 规模因子中性化(权重 0, 不赌小市值)。
-# 行业依据: 私募量价 60-90%/基本面 10-30%/另类 ~10%; 公募指增普遍「成长/质量/价值正暴露,
-# 波动率/交易活跃度/Beta 负暴露, 规模中性化」(国金证券 2026 指增基金经理因子暴露统计)。
-# 滚动 IC 校准(2026-12-07 /ic/rolling days=250 freq=month, 258交易日/14个自然月):
-# 交易活跃度是唯一「稳定正信号」(方向一致 0.86/命中稳定 0.64), 故 10%→15%; 技术/成长全期 IC 弱/负
-# 且分段不稳定, 各匀 3%/2% 出来; 其余维持行业先验, 规模仍中性化。
+# 2026-12-08 子因子级 IC 诊断后精简因子体系：删除成长/规模/技术 3 个整风格
+# (技术指标全噪声、成长负信号(成长陷阱)、规模负且不稳)，风格从 8 基础 + 6 快照 = 14 减为
+# 5 基础(动量/质量/价值/低波动/交易活跃度) + 6 快照 = 11。
+# 删除后重跑风格级 IC (259 交易日): 交易活跃度 0.315 / 动量 0.191 / 低波动 0.071 /
+# 质量 0.063 / 价值 0.041 / 事件 0.395 / 筹码 0.124。
+# 事件/筹码按用户定档 10% / 5% (原 5% / 2% 上调, 反映 IC 实证); 舆情/预期/资金/红利
+# 无历史序列保持观察仓 2%/2%/2%/1%。另类桶合计 0.22, 主桶(5 基础) = 0.78。
+# 「去噪」方案: 5 基础按 ic_ir 归一化; 其余主题方案: 5 基础按原配比等比缩放回 0.78。
 WEIGHT_PRESETS: dict[str, dict[str, float]] = {
-    # 去噪(2026-12-07 /ic days=250, 258交易日 IC_IR): 质量0.018/价值0.024/技术0.016≈0 纯噪声,
-    # 成长-0.062/规模-0.031 负(反向噪声) → 权重全归 0 停用; 只留有信号的交易活跃度0.313/动量0.068/低波动0.057,
-    # 按正 IC_IR 归一化到 90% + 另类 10%。规模原已中性化, 一并停用。
-    # 另类桶(10%)已由「舆情+红利」扩展为 6 个快照风格(舆情/预期/资金/事件/筹码/红利)。
-    # 事件因子(龙虎榜机构净买入)已落盘历史序列并 IC 实证(2026-12-08 days=250:
-    # IC_IR 0.395 / ic_pos 68.7% 全因子最高)。但天然稀疏(日仅 ~40-80 只在榜, 覆盖率 ~1%),
-    # ic_ir 高含「覆盖率低→ic_std 低」的统计水分; 按 ic_mean 绝对强度(0.0146, 约交易活跃度一半)
-    # 定档 5%(主桶等比缩 3%)。
-    # 筹码因子(股东户数环比)已落盘季频历史序列并 IC 实证(2026-12-08 days=250: IC_IR 0.124 /
-    # ic_pos 61.0% 弱正信号, 方向稳定, 覆盖率 ~100% 无统计水分); 定档 2%(主桶再等比缩 1%)。
-    # 其余 4 个快照(舆情/预期/资金/红利)仍无历史序列, 保持观察仓小权重。
-    "去噪": {"交易活跃度": 0.6115, "动量": 0.1338, "低波动": 0.1147, "质量": 0.0, "成长": 0.0, "价值": 0.0, "规模": 0.0, "技术": 0.0, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.05, "筹码": 0.02, "红利": 0.01},
-    "行业对标": {"动量": 0.1719, "技术": 0.1147, "低波动": 0.1147, "交易活跃度": 0.1433, "成长": 0.1051, "质量": 0.1147, "价值": 0.0956, "规模": 0.0, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.05, "筹码": 0.02, "红利": 0.01},
-    # 数据校准(2026-12-07 /ic days=120, 258交易日): 按 IC_IR 收缩校准 —— 交易活跃度 IC_IR 0.31 最强(cap 25%),
-    # 动量/低波动次之; 成长 IC_IR -0.06 负(降观察仓), 规模 IC_IR -0.03 负(中性化确认); 质量/价值/技术 IC 弱降权。
-    "数据校准": {"交易活跃度": 0.2389, "动量": 0.1911, "低波动": 0.1147, "质量": 0.086, "价值": 0.086, "技术": 0.0764, "成长": 0.0669, "规模": 0.0, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.05, "筹码": 0.02, "红利": 0.01},
-    "均衡": {"动量": 0.1336, "质量": 0.1337, "成长": 0.134, "价值": 0.1338, "规模": 0.0669, "低波动": 0.086, "交易活跃度": 0.086, "技术": 0.086, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.05, "筹码": 0.02, "红利": 0.01},
-    "动量成长": {"动量": 0.2198, "成长": 0.2197, "质量": 0.086, "价值": 0.086, "规模": 0.0287, "低波动": 0.0478, "交易活跃度": 0.086, "技术": 0.086, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.05, "筹码": 0.02, "红利": 0.01},
-    "价值质量": {"质量": 0.2196, "价值": 0.2199, "成长": 0.086, "动量": 0.086, "规模": 0.0669, "低波动": 0.086, "交易活跃度": 0.0478, "技术": 0.0478, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.05, "筹码": 0.02, "红利": 0.01},
-    "低波防御": {"低波动": 0.2197, "质量": 0.172, "交易活跃度": 0.1338, "价值": 0.086, "规模": 0.0669, "动量": 0.086, "成长": 0.0478, "技术": 0.0478, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.05, "筹码": 0.02, "红利": 0.01},
-    "等权": {**{s: 1.0 / 14 for s, _ in STYLE_FACTORS}, **{s: 1.0 / 14 for s, _ in SNAPSHOT_STYLES}},
+    "去噪": {"交易活跃度": 0.360605, "动量": 0.218851, "低波动": 0.081617, "质量": 0.071725, "价值": 0.047202, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.10, "筹码": 0.05, "红利": 0.01},
+    "行业对标": {"动量": 0.209421, "质量": 0.139765, "价值": 0.116456, "低波动": 0.139765, "交易活跃度": 0.174593, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.10, "筹码": 0.05, "红利": 0.01},
+    "数据校准": {"交易活跃度": 0.260030, "动量": 0.207970, "低波动": 0.124800, "质量": 0.093600, "价值": 0.093600, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.10, "筹码": 0.05, "红利": 0.01},
+    "均衡": {"动量": 0.181849, "质量": 0.181940, "价值": 0.182029, "低波动": 0.117091, "交易活跃度": 0.117091, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.10, "筹码": 0.05, "红利": 0.01},
+    "动量成长": {"动量": 0.326240, "质量": 0.127612, "价值": 0.127610, "低波动": 0.070926, "交易活跃度": 0.127612, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.10, "筹码": 0.05, "红利": 0.01},
+    "价值质量": {"质量": 0.259758, "价值": 0.260121, "动量": 0.101763, "低波动": 0.101763, "交易活跃度": 0.056595, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.10, "筹码": 0.05, "红利": 0.01},
+    "低波防御": {"低波动": 0.245700, "质量": 0.192370, "交易活跃度": 0.149651, "价值": 0.096140, "动量": 0.096139, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.10, "筹码": 0.05, "红利": 0.01},
+    "等权": {**{s: 1.0 / 11 for s, _ in STYLE_FACTORS}, **{s: 1.0 / 11 for s, _ in SNAPSHOT_STYLES}},
 }
 
 DEFAULT_PRESET = "去噪"
 
 
 def _all_factor_names() -> list[str]:
-    """返回需要从面板加载的基础因子名（动态合成 ep_latest 与滚动 beta_60d 除外）。"""
+    """返回需要从面板加载的基础因子名（动态合成 ep_latest 与滚动 beta_60d 均已删除）。"""
     names = [f for _, factors in STYLE_FACTORS for f in factors]
     return [f for f in names if f not in DYNAMIC_FACTORS and f not in ROLLING_FACTORS]
-
-
-def _add_beta_60d(panel: pl.DataFrame) -> pl.DataFrame:
-    """算 60 日滚动 Beta（个股日收益 vs 全市场等权日收益的回归斜率）。
-
-    用滚动均值组合手算协方差/方差（polars 无 rolling_cov）：
-      Cov = E[ri*rm] - E[ri]*E[rm], Var = E[rm^2] - E[rm]^2, Beta = Cov/Var。
-    """
-    w = 60
-    panel = panel.sort(["symbol", "date"]).with_columns(
-        (pl.col("close") / pl.col("close").shift(1) - 1).over("symbol").alias("_ret")
-    )
-    mkt = panel.group_by("date").agg(pl.col("_ret").mean().alias("_mkt"))
-    panel = panel.join(mkt, on="date", how="left").sort(["symbol", "date"])
-    panel = panel.with_columns(
-        [
-            pl.col("_ret").rolling_mean(w).over("symbol").alias("_rm_i"),
-            pl.col("_mkt").rolling_mean(w).over("symbol").alias("_rm_m"),
-            (pl.col("_ret") * pl.col("_mkt")).rolling_mean(w).over("symbol").alias("_rm_im"),
-            (pl.col("_mkt") * pl.col("_mkt")).rolling_mean(w).over("symbol").alias("_rm_m2"),
-        ]
-    )
-    denom = pl.col("_rm_m2") - pl.col("_rm_m") * pl.col("_rm_m")
-    return panel.with_columns(
-        ((pl.col("_rm_im") - pl.col("_rm_i") * pl.col("_rm_m")) / denom).alias("beta_60d")
-    ).drop(["_ret", "_mkt", "_rm_i", "_rm_m", "_rm_im", "_rm_m2"])
 
 
 def _resolve_weights(preset: str | None) -> dict[str, float]:
@@ -485,7 +446,10 @@ def _load_dividend() -> pl.DataFrame:
     else:
         try:
             import httpx
-            with httpx.Client(trust_env=False, timeout=300.0) as client:
+            # 30s 短超时: aksource /dividend 命中 24h 缓存时秒回; 冷启动全市场拉取
+            # (5538 只/12 线程) 需数分钟, 不该阻塞 /rank 主流程 —— 超时即降级为
+            # 空红利(权重仅 1%), 由 aksource 后台把缓存填上后下次自然命中。
+            with httpx.Client(trust_env=False, timeout=30.0) as client:
                 r = client.get("http://127.0.0.1:3021/dividend")
                 r.raise_for_status()
                 rows = (r.json() or {}).get("data") or []
@@ -701,10 +665,6 @@ def _compute_scores(
 
     by_date=False: 全表截面（单日排名）；by_date=True: 按 date 分组截面（历史绩效回测）。
     """
-    # 动态合成因子（盈利收益率 EP = ROE / PB）
-    if DYNAMIC_FACTORS:
-        df = df.with_columns((pl.col("roe_latest") / pl.col("pb_latest")).alias("ep_latest"))
-
     z_cols: list[str] = []
     for _, factors in STYLE_FACTORS:
         for f in factors:
@@ -781,9 +741,6 @@ def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFram
     if panel.is_empty():
         raise HTTPException(status_code=400, detail="当前无可用因子数据")
 
-    # 算 60 日滚动 Beta（需历史 close 序列，在切当日截面之前）
-    panel = _add_beta_60d(panel)
-
     latest_date = panel["date"].max()
     cross = panel.filter(pl.col("date") == latest_date).unique(subset=["symbol"], keep="last")
 
@@ -822,7 +779,7 @@ def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFram
 
     # 财务覆盖标记（供前端提示哪些票财务缺失）
     cross = cross.with_columns(
-        pl.col("roe_latest").is_not_null().alias("has_financial")
+        pl.col("debt_ratio_latest").is_not_null().alias("has_financial")
     )
 
     # 附加行业
@@ -881,9 +838,7 @@ def factor_rank(
     style_names = ALL_STYLES
     cols = [
         "rank", "symbol", "name", "composite_score", "industry",
-        "change_pct", "turnover_rate", "momentum_20d",
-        "roe_latest", "revenue_yoy_latest", "net_income_yoy_latest",
-        "has_financial",
+        "change_pct", "turnover_rate", "has_financial",
         *[f"_score_{s}" for s in style_names],
     ]
     rows = cross.head(limit).select(cols).to_dicts()
@@ -969,8 +924,7 @@ def factor_performance(
         (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
     )
 
-    # 60 日滚动 Beta + 附事件/筹码序列 + 截面 z-score + 风格加权（按 date 分组）
-    panel = _add_beta_60d(panel)
+    # 附事件/筹码序列 + 截面 z-score + 风格加权（按 date 分组）
     panel = _join_event_series(_get_engine(request), panel)
     panel = _join_chip_series(_get_engine(request), panel)
     panel = _compute_scores(panel, weights, by_date=True)
@@ -1075,7 +1029,6 @@ def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl
     panel = panel.sort(["symbol", "date"]).with_columns(
         (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
     )
-    panel = _add_beta_60d(panel)
     # by_date=True 会产出各风格 _score_{style}; 事件/筹码因子历史已落盘 → 参与回测
     panel = _join_event_series(_get_engine(request), panel)
     panel = _join_chip_series(_get_engine(request), panel)
@@ -1168,6 +1121,110 @@ def factor_ic(
         "suggested_weights": suggested,
         "preset": preset or DEFAULT_PRESET,
         "note": "事件(龙虎榜机构净买入)、筹码(股东户数季频)已落盘为历史序列, 纳入 IC 回测与建议权重; 其余快照因子(舆情/预期/资金/红利)无历史序列, 权重保持预设值。",
+    }
+
+
+@router.get("/ic/factors")
+def factor_ic_factors(
+    request: Request,
+    days: int = Query(default=250, ge=30, le=500, description="回看交易日数"),
+):
+    """子因子级 IC 诊断：对每个子因子单独算逐日截面 Pearson IC。
+
+    与 /ic 风格级不同：这里深入到风格内部，逐个因子算 ic_mean/ic_ir/ic_pos，
+    用于甄别「风格内被噪声子因子稀释的真信号」与「纯噪声子因子」。反向因子
+    (REVERSE_FACTORS / 快照 rev=True) 已取负号后再算。快照因子仅事件/筹码
+    (已落盘历史序列) 可回测。
+    """
+    import numpy as np
+    from app.api.backtest import _get_engine
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)
+    names = _all_factor_names()
+    config = FactorBatchConfig(
+        factor_names=names, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    svc = FactorBacktestService(_get_engine(request))
+    panel = svc._load_factor_panel(config, names, warmup_bars=60)
+    if panel.is_empty() or "close" not in panel.columns:
+        return {"days": 0, "factors": []}
+
+    panel = panel.sort(["symbol", "date"]).with_columns(
+        (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
+    )
+    engine = _get_engine(request)
+    panel = _join_event_series(engine, panel)
+    panel = _join_chip_series(engine, panel)
+
+    # 反向因子全集: 基础 REVERSE_FACTORS + 快照(事件/筹码)中 rev=True 的因子
+    reverse_set = set(REVERSE_FACTORS)
+    for style, factors in SNAPSHOT_STYLES:
+        if style in SERIES_SNAPSHOT_STYLES:
+            for f, rev in factors:
+                if rev:
+                    reverse_set.add(f)
+
+    # 子因子清单: 8 基础风格内部因子 + 事件/筹码子因子
+    items: list[tuple[str, str]] = []
+    for style, factors in STYLE_FACTORS:
+        for f in factors:
+            items.append((style, f))
+    for style, factors in SNAPSHOT_STYLES:
+        if style in SERIES_SNAPSHOT_STYLES:
+            for f, _ in factors:
+                items.append((style, f))
+
+    def _ic_expr(col: str) -> pl.Expr:
+        dx = pl.col(col) - pl.col(col).mean()
+        dy = pl.col("next_ret") - pl.col("next_ret").mean()
+        cov = (dx * dy).mean()
+        vx = (dx * dx).mean()
+        vy = (dy * dy).mean()
+        return cov / (vx.sqrt() * vy.sqrt())
+
+    out: list[dict] = []
+    for style, f in items:
+        if f not in panel.columns:
+            continue
+        z = f"_zf_{f}"
+        base = (
+            (pl.col(f) - pl.col(f).mean().over("date"))
+            / pl.col(f).std().over("date")
+        ).fill_nan(0.0)
+        if f in reverse_set:
+            base = -base
+        tmp = panel.with_columns(base.alias(z))
+        ic = (
+            tmp.filter(pl.col("next_ret").is_not_null())
+            .group_by("date")
+            .agg(_ic_expr(z).alias("ic"))
+            .sort("date")
+            .drop_nulls(subset=["ic"])
+        )
+        series = ic["ic"].to_numpy()
+        series = series[np.isfinite(series)]
+        rec: dict = {"style": style, "factor": f, "obs": int(series.size)}
+        if series.size < 20:
+            rec.update({"ic_mean": None, "ic_std": None, "ic_ir": None, "ic_pos": None})
+        else:
+            m = float(np.mean(series))
+            s = float(np.std(series, ddof=1))
+            ir = m / s if s > 1e-12 else 0.0
+            rec.update({
+                "ic_mean": round(m, 6),
+                "ic_std": round(s, 6),
+                "ic_ir": round(ir, 6),
+                "ic_pos": round(float((series > 0).mean()), 4),
+            })
+        out.append(rec)
+
+    n_days = int(panel.select("date").unique().height)
+    return {
+        "days": n_days,
+        "factors": out,
+        "note": "子因子级 IC 诊断：反向因子已取负号。ic_ir 稳定性(|>0.1 弱, >0.2 中, >0.3 强)、ic_pos 命中率(≈0.5 无方向)、ic_mean 强度。",
     }
 
 
@@ -1307,7 +1364,6 @@ def _load_live_panel(request: Request, days: int, preset: str | None) -> pl.Data
     if panel.is_empty() or "close" not in panel.columns:
         return panel
 
-    panel = _add_beta_60d(panel)
     panel = _join_event_series(_get_engine(request), panel)
     panel = _join_chip_series(_get_engine(request), panel)
     panel = _compute_scores(panel, _resolve_weights(preset), by_date=True)
