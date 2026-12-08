@@ -2897,6 +2897,9 @@ def dividend(refresh: bool = False) -> dict:
 _HOLDER_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/ShareholderResearch/PageAjax"
 _HOLDER_TTL = 3600.0 * 24  # 股东户数按季披露, 24h 缓存
 _HOLDER_CACHE: dict = {"rows": [], "last_ok": 0.0}
+# 历史端点独立缓存: /holder_num_history 返回多期 history schema (end_date/holder_num/...),
+# 与 /holder_num 快照 schema (股东户数/户数环比/...) 不同, 必须分开, 否则先跑历史端点会污染快照缓存。
+_HOLDER_HIST_CACHE: dict = {"rows": [], "last_ok": 0.0}
 _HOLDER_LOCK = threading.Lock()
 
 # HOLD_FOCUS 文本 → 数值 (东财集中度评级, 供展示/备用因子)
@@ -3037,9 +3040,9 @@ def holder_num_history(refresh: bool = False) -> dict:
     供后端 ext_holder_num 季频 point-in-time 落盘 (一次拉取即成 2.5 年历史序列)。
     """
     with _HOLDER_LOCK:
-        if not refresh and _HOLDER_CACHE["rows"] and \
-                time.time() - _HOLDER_CACHE["last_ok"] < _HOLDER_TTL:
-            return {"data": _HOLDER_CACHE["rows"]}
+        if not refresh and _HOLDER_HIST_CACHE["rows"] and \
+                time.time() - _HOLDER_HIST_CACHE["last_ok"] < _HOLDER_TTL:
+            return {"data": _HOLDER_HIST_CACHE["rows"]}
     try:
         rows = _fetch_holder_history_rows()
     except Exception as e:  # noqa: BLE001
@@ -3047,14 +3050,14 @@ def holder_num_history(refresh: bool = False) -> dict:
         rows = []
     if rows:
         with _HOLDER_LOCK:
-            _HOLDER_CACHE["rows"] = rows
-            _HOLDER_CACHE["last_ok"] = time.time()
+            _HOLDER_HIST_CACHE["rows"] = rows
+            _HOLDER_HIST_CACHE["last_ok"] = time.time()
         n_valid = sum(1 for r in rows if r.get("holder_num") is not None)
         log.info("holder_num_history: %d rows, %d 有户数", len(rows), n_valid)
         return {"data": rows}
     with _HOLDER_LOCK:
-        if _HOLDER_CACHE["rows"]:
-            return {"data": _HOLDER_CACHE["rows"], "stale": True}
+        if _HOLDER_HIST_CACHE["rows"]:
+            return {"data": _HOLDER_HIST_CACHE["rows"], "stale": True}
     return {"data": [], "error": "东财 F10 股东研究接口失败"}
 
 
