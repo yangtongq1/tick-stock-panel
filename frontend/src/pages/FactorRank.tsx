@@ -35,15 +35,12 @@ function pctColor(v: number | null | undefined) {
   return 'text-muted'
 }
 
-const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_交易活跃度' | '_score_技术' | '_score_舆情' | '_score_预期' | '_score_资金' | '_score_事件' | '_score_筹码' | '_score_红利'>; label: string }[] = [
+const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_价值' | '_score_低波动' | '_score_交易活跃度' | '_score_舆情' | '_score_预期' | '_score_资金' | '_score_事件' | '_score_筹码' | '_score_红利'>; label: string }[] = [
   { key: '_score_动量', label: '动量' },
   { key: '_score_质量', label: '质量' },
-  { key: '_score_成长', label: '成长' },
   { key: '_score_价值', label: '价值' },
-  { key: '_score_规模', label: '规模' },
   { key: '_score_低波动', label: '低波动' },
   { key: '_score_交易活跃度', label: '交易活跃度' },
-  { key: '_score_技术', label: '技术' },
   { key: '_score_舆情', label: '舆情' },
   { key: '_score_预期', label: '预期' },
   { key: '_score_资金', label: '资金' },
@@ -1085,8 +1082,6 @@ export function FactorRank() {
                 {STYLE_LABELS.map(g => (
                   <th key={g.key} className="px-3 py-2 text-right font-normal">{g.label}</th>
                 ))}
-                <th className="px-3 py-2 text-right font-normal">ROE</th>
-                <th className="px-3 py-2 text-right font-normal">净利增速</th>
               </tr>
             </thead>
             <tbody>
@@ -1108,17 +1103,13 @@ export function FactorRank() {
                     {fmtScore(row.composite_score)}
                   </td>
                   <td className={cn('px-3 py-1.5 text-right font-mono', pctColor(row.change_pct))}>
-                    {fmtPct(row.change_pct)}
+                    {fmtPct(row.change_pct == null ? null : row.change_pct * 100)}
                   </td>
                   {STYLE_LABELS.map(g => (
                     <td key={g.key} className={cn('px-3 py-1.5 text-right font-mono', scoreColor(row[g.key]))}>
                       {fmtScore(row[g.key])}
                     </td>
                   ))}
-                  <td className="px-3 py-1.5 text-right font-mono text-secondary">{fmtPct(row.roe_latest)}</td>
-                  <td className={cn('px-3 py-1.5 text-right font-mono', pctColor(row.net_income_yoy_latest))}>
-                    {fmtPct(row.net_income_yoy_latest)}
-                  </td>
                 </tr>
               ))}
             </tbody>

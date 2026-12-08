@@ -366,19 +366,12 @@ export interface FactorRankRow {
   industry: string | null
   change_pct: number | null
   turnover_rate: number | null
-  momentum_20d: number | null
-  roe_latest: number | null
-  revenue_yoy_latest: number | null
-  net_income_yoy_latest: number | null
   has_financial: boolean | null
   _score_动量: number | null
   _score_质量: number | null
-  _score_成长: number | null
   _score_价值: number | null
-  _score_规模: number | null
   _score_低波动: number | null
   _score_交易活跃度: number | null
-  _score_技术: number | null
   _score_舆情: number | null
   _score_预期: number | null
   _score_资金: number | null
