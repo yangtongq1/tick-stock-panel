@@ -1,0 +1,92 @@
+{
+  "id": "ext_holder_num",
+  "label": "股东户数",
+  "mode": "timeseries",
+  "fields": [
+    {
+      "name": "symbol",
+      "dtype": "string",
+      "label": "标的代码"
+    },
+    {
+      "name": "code",
+      "dtype": "string",
+      "label": "代码"
+    },
+    {
+      "name": "end_date",
+      "dtype": "string",
+      "label": "报告期 (END_DATE)"
+    },
+    {
+      "name": "holder_num",
+      "dtype": "float",
+      "label": "股东户数"
+    },
+    {
+      "name": "holder_num_chg",
+      "dtype": "float",
+      "label": "户数环比 %"
+    },
+    {
+      "name": "avg_free_shares",
+      "dtype": "float",
+      "label": "户均流通股"
+    },
+    {
+      "name": "hold_focus",
+      "dtype": "float",
+      "label": "筹码集中度 (1-5)"
+    }
+  ],
+  "description": "股东户数季频历史 (东财 F10, 经本地 aksource 聚合; 按报告期 END_DATE 分区, 筹码面因子)",
+  "symbol_map": {
+    "type": "mapped",
+    "col": "symbol"
+  },
+  "code_map": {
+    "type": "computed",
+    "from": "symbol",
+    "method": "strip_exchange"
+  },
+  "market_level": false,
+  "created_at": "2026-12-08T18:31:50.741839",
+  "updated_at": "2026-12-08T18:31:50.787137",
+  "pull": {
+    "url": "http://127.0.0.1:3021/holder_num_history",
+    "method": "GET",
+    "headers": {},
+    "body": null,
+    "response_path": "data",
+    "field_map": {},
+    "schedule_minutes": 1440,
+    "schedule_seconds": null,
+    "enabled": false,
+    "last_run": null,
+    "last_status": null,
+    "last_message": null,
+    "last_rows": null,
+    "next_run": null,
+    "time_window_start": null,
+    "time_window_end": null,
+    "date_param": null,
+    "date_format": "iso",
+    "time_field": null,
+    "since_param": null,
+    "granularity": "auto",
+    "auth": {
+      "type": "none"
+    },
+    "timeout_seconds": 300,
+    "page_param": null,
+    "page_size_param": null,
+    "page_size": 0,
+    "page_start": 1,
+    "max_pages": 20,
+    "fanout": null,
+    "schedule_time": null,
+    "schedule_period": "daily",
+    "schedule_day": 1,
+    "schedule_trading_only": false
+  }
+}

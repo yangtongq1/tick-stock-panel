@@ -58,8 +58,9 @@ _SEED_MARKER = ".builtin_presets_seeded"
 # v4 = 2026-11-23 外围行情 (ext_global: 指数/汇率/能源/贵金属/LME)。
 # v5 = 2026-12-04 舆情 (ext_hot_rank 人气榜 / ext_research_report 研报评级)。
 # v7 = 2026-12-08 龙虎榜机构净买入 (ext_dragon_tiger_org, timeseries 可回补历史)。
+# v8 = 2026-12-08 股东户数季频历史 (ext_holder_num, 按报告期 END_DATE 分区落盘)。
 _SEED_BATCH_MARKER = ".builtin_presets_batch"
-_SEED_BATCH_VERSION = 7
+_SEED_BATCH_VERSION = 8
 _SEED_BATCH_MEMBERS = {
     2: ("ext_zt_pool", "ext_zb_pool", "ext_dt_pool"),
     3: ("ext_fund_flow", "ext_fund_flow_board"),
@@ -67,6 +68,7 @@ _SEED_BATCH_MEMBERS = {
     5: ("ext_hot_rank", "ext_research_report"),
     6: ("ext_guba_sentiment",),
     7: ("ext_dragon_tiger_org",),
+    8: ("ext_holder_num",),
 }
 
 
@@ -506,11 +508,50 @@ def _dragon_tiger_org_preset() -> ExtConfig:
     )
 
 
+def _holder_num_preset() -> ExtConfig:
+    """股东户数季频历史 (东财 F10, 经本地 aksource /holder_num_history) — timeseries 按报告期分区。
+
+    与日频 timeseries 表不同: 东财 gdrs 数组一次返回各股约 10 期季度历史
+    (无 date 参数回查旧快照), 故落盘为「一次全市场拉取 → 按报告期 END_DATE
+    分组落盘到 date=END_DATE 分区」, 而非标准引擎的逐日回补。回补由独立脚本
+    (backfill_holder_history) 执行, 不启用标准定时拉取 (enabled=False) ——
+    标准引擎一次请求=一个日期分区, 会把多期塞进同一分区, 语义错误。
+    筹码因子消费端 (factor_rank._load_chip_series) 按 END_DATE point-in-time 前向填充。
+    """
+    return ExtConfig(
+        id="ext_holder_num",
+        label="股东户数",
+        mode="timeseries",
+        fields=[
+            ExtField("symbol", "string", "标的代码"),
+            ExtField("code", "string", "代码"),
+            ExtField("end_date", "string", "报告期 (END_DATE)"),
+            ExtField("holder_num", "float", "股东户数"),
+            ExtField("holder_num_chg", "float", "户数环比 %"),
+            ExtField("avg_free_shares", "float", "户均流通股"),
+            ExtField("hold_focus", "float", "筹码集中度 (1-5)"),
+        ],
+        description="股东户数季频历史 (东财 F10, 经本地 aksource 聚合; 按报告期 END_DATE 分区, 筹码面因子)",
+        symbol_map={"type": "mapped", "col": "symbol"},
+        code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
+        pull=PullConfig(
+            url="http://127.0.0.1:3021/holder_num_history",
+            method="GET",
+            response_path="data",
+            field_map={},
+            auth={"type": "none"},
+            timeout_seconds=300,
+            schedule_minutes=1440,
+            enabled=False,  # 季频多期落盘走独立回补脚本, 不启用标准逐日引擎
+        ),
+    )
+
+
 def _presets() -> list[ExtConfig]:
     return [_concept_preset(), _industry_preset(), _fund_flow_preset(), _fund_flow_board_preset()] + [
         _zt_pool_preset(pool, cid, label, extra)
         for pool, cid, label, extra in _ZT_POOLS_DEF
-    ] + [_global_market_preset(), _hot_rank_preset(), _research_report_preset(), _guba_sentiment_preset(), _dragon_tiger_org_preset()]
+    ] + [_global_market_preset(), _hot_rank_preset(), _research_report_preset(), _guba_sentiment_preset(), _dragon_tiger_org_preset(), _holder_num_preset()]
 
 
 def get_preset(config_id: str) -> ExtConfig | None:

@@ -64,12 +64,13 @@ EVENT_FACTORS: list[tuple[str, bool]] = [
     ("dragon_tiger_org_net", False),  # 机构席位净买入强度 (净额/成交额)
 ]
 
-# 筹码风格因子（筹码面）：股东户数环比 + 筹码集中度。数据来自东财 F10 股东研究
-# (经本地 aksource /holder_num)。户数下降=筹码集中=主力吸筹(反向); HOLD_FOCUS 集中度越高越优。
+# 筹码风格因子（筹码面）：股东户数环比。数据来自东财 F10 股东研究
+# (经本地 aksource /holder_num_history, 季频落盘)。户数下降=筹码集中=主力吸筹(反向)。
+# 2026-12-08 IC 实证: 户数环比 ic_ir 0.120/ic_pos 59.1% 为唯一稳定正信号;
+# 户均流通股(绝对量, 规模混杂) ic_ir 0.010、集中度评级 ic_ir 0.075 均弱 → 剔除, 只留环比。
 CHIP_STYLE = "筹码"
 CHIP_FACTORS: list[tuple[str, bool]] = [
     ("holder_num_chg", True),        # 股东户数环比 (户数增=散户化, 反向)
-    ("chip_concentration", False),   # 筹码集中度 (HOLD_FOCUS), 越高越优
 ]
 
 # 红利风格因子：股息率 (TTM 每股现金股利 / 收盘价)。数据来自东财 F10 分红送配
@@ -91,10 +92,16 @@ SNAPSHOT_STYLES: list[tuple[str, list[tuple[str, bool]]]] = [
     (DIVIDEND_STYLE, DIVIDEND_FACTORS),
 ]
 
-# 有历史序列、可回测的快照风格：事件因子已改 timeseries 落盘 (ext_dragon_tiger_org),
-# by_date=True 时与基础风格同口径按 date 分组 z-score, 可直接跑 IC/绩效。
-# 其余快照风格 (舆情/预期/资金/筹码/红利) 仍无历史序列, by_date=True 全 0。
-SERIES_SNAPSHOT_STYLES: frozenset[str] = frozenset({EVENT_STYLE})
+# 有历史序列、可回测的快照风格：事件 (ext_dragon_tiger_org, 日频) 与筹码
+# (ext_holder_num, 季频按报告期落盘) 已改 timeseries, by_date=True 时与基础风格
+# 同口径按 date 分组 z-score, 可直接跑 IC/绩效。
+# 其余快照风格 (舆情/预期/资金/红利) 仍无历史序列, by_date=True 全 0。
+SERIES_SNAPSHOT_STYLES: frozenset[str] = frozenset({EVENT_STYLE, CHIP_STYLE})
+
+# 筹码因子披露滞后缓冲 (天): 股东户数随定期报告披露, 报告期 (END_DATE) 与实际公告
+# 存在 30~120 天滞后 (年报最长)。东财 gdrs 无公告日字段, 无法精确 point-in-time,
+# 故按报告期顺延固定天数作为「生效日」再做前向填充, 保守抵消前视偏差 (季频慢变量, 近似足够)。
+_CHIP_DISCLOSE_LAG_DAYS = 45
 
 # 全部风格名（8 基础 + 6 快照），顺序即展示顺序。
 ALL_STYLES: list[str] = [s for s, _ in STYLE_FACTORS] + [s for s, _ in SNAPSHOT_STYLES]
@@ -621,6 +628,69 @@ def _load_chip(engine) -> pl.DataFrame:
     return df.select(keep).unique(subset=["symbol"], keep="last")
 
 
+def _load_chip_series(engine) -> pl.DataFrame:
+    """读 ext_holder_num 全部分区, 返回 symbol×date(报告期) → 筹码因子列。
+
+    holder_num_chg = 户数环比 (反向由 CHIP_FACTORS 承载);
+    chip_concentration = 户均流通股 (越大越集中)。date 由分区目录 date=YYYY-MM-DD
+    解析, 为报告期 END_DATE (季频), 与面板交易日对齐时由 _join_chip_series 前向填充。
+    """
+    import datetime as _dt
+
+    data_dir = _data_dir(engine)
+    if data_dir is None:
+        return pl.DataFrame()
+    base = data_dir / "ext_data" / "ext_holder_num" / "timeseries"
+    if not base.exists():
+        return pl.DataFrame()
+    frames: list[pl.DataFrame] = []
+    for part in sorted(base.glob("date=*/part.parquet")):
+        d = part.parent.name.removeprefix("date=")
+        try:
+            dobj = _dt.date.fromisoformat(d)
+            df = pl.read_parquet(part)
+        except Exception:  # noqa: BLE001
+            continue
+        keep: list = ["symbol"]
+        if "holder_num_chg" in df.columns:
+            keep.append(pl.col("holder_num_chg").cast(pl.Float64).alias("holder_num_chg"))
+        if "avg_free_shares" in df.columns:
+            keep.append(pl.col("avg_free_shares").cast(pl.Float64).alias("chip_concentration"))
+        df = (
+            df.select(keep)
+            .unique(subset=["symbol"], keep="last")
+            .with_columns(pl.lit(dobj).cast(pl.Date).alias("date"))
+        )
+        frames.append(df)
+    if not frames:
+        return pl.DataFrame()
+    return pl.concat(frames)
+
+
+def _join_chip_series(engine, panel: pl.DataFrame) -> pl.DataFrame:
+    """把股东户数季频序列 (symbol×报告期) point-in-time 前向填充到历史因子面板。
+
+    户数随定期报告披露, 报告期 END_DATE 与实际公告存在滞后 (无公告日字段, 无法精确
+    point-in-time), 故把报告期顺延 _CHIP_DISCLOSE_LAG_DAYS 天作为「生效日」, 再用
+    asof join (backward 策略) 取每个交易日 <= 当日的最近一期报告期。未披露的股票为
+    null, 由 _compute_scores 填 0 中性。防御性对齐 date 类型 (面板 date 可能 Date/Datetime)。
+    """
+    chip = _load_chip_series(engine)
+    if chip.is_empty() or "date" not in panel.columns:
+        return panel
+    # 生效日 = 报告期 + 披露滞后缓冲 (抵消前视偏差)
+    chip = chip.with_columns(
+        pl.col("date").dt.offset_by(f"{_CHIP_DISCLOSE_LAG_DAYS}d").alias("date")
+    )
+    pdate_dtype = panel.schema.get("date")
+    if pdate_dtype is not None and chip.schema.get("date") != pdate_dtype:
+        chip = chip.with_columns(pl.col("date").cast(pdate_dtype))
+    # asof join: on=date (排序键), by=symbol (分组), backward = 取 <= 面板日的最近一期
+    panel_sorted = panel.sort(["symbol", "date"])
+    chip_sorted = chip.sort(["symbol", "date"])
+    return panel_sorted.join_asof(chip_sorted, on="date", by="symbol", strategy="backward")
+
+
 def _compute_scores(
     df: pl.DataFrame, weights: dict[str, float], *, by_date: bool = False,
 ) -> pl.DataFrame:
@@ -896,9 +966,10 @@ def factor_performance(
         (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
     )
 
-    # 60 日滚动 Beta + 附事件序列 + 截面 z-score + 风格加权（按 date 分组）
+    # 60 日滚动 Beta + 附事件/筹码序列 + 截面 z-score + 风格加权（按 date 分组）
     panel = _add_beta_60d(panel)
     panel = _join_event_series(_get_engine(request), panel)
+    panel = _join_chip_series(_get_engine(request), panel)
     panel = _compute_scores(panel, weights, by_date=True)
 
     # 原始因子列在 z-score 之后不再需要，只留排名/聚合所需列（纯裁剪，结果逐位不变，
@@ -976,8 +1047,8 @@ def factor_performance(
 def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl.DataFrame, list[str], dict[str, float]]:
     """构建逐日截面 IC 面板：返回 (ic, styles, weights)。
 
-    ic 列为 date + 各风格因子当日截面 Pearson IC。可回测风格 = 8 基础风格 + 事件
-    (事件因子已改 timeseries 落盘, 可回测)。其余快照风格 (舆情/预期/资金/筹码/红利)
+    ic 列为 date + 各风格因子当日截面 Pearson IC。可回测风格 = 8 基础风格 + 事件 + 筹码
+    (事件/筹码因子已改 timeseries 落盘, 可回测)。其余快照风格 (舆情/预期/资金/红利)
     无历史序列, by_date 下恒 0 → 不在 styles 内。
     """
     from app.api.backtest import _get_engine
@@ -993,8 +1064,8 @@ def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl
     svc = FactorBacktestService(_get_engine(request))
     panel = svc._load_factor_panel(config, names, warmup_bars=60)
 
-    # 可回测风格: 8 基础 + 事件 (其余快照风格无历史序列, 不在 IC 表内)
-    styles = [s for s, _ in STYLE_FACTORS] + [EVENT_STYLE]
+    # 可回测风格: 8 基础 + 事件 + 筹码 (两者已改 timeseries 落盘, 可回测)
+    styles = [s for s, _ in STYLE_FACTORS] + [EVENT_STYLE, CHIP_STYLE]
     if panel.is_empty() or "close" not in panel.columns:
         return pl.DataFrame(), styles, _resolve_weights(preset)
 
@@ -1002,8 +1073,9 @@ def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl
         (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
     )
     panel = _add_beta_60d(panel)
-    # by_date=True 会产出各风格 _score_{style}; 事件因子历史已落盘 → 参与回测
+    # by_date=True 会产出各风格 _score_{style}; 事件/筹码因子历史已落盘 → 参与回测
     panel = _join_event_series(_get_engine(request), panel)
+    panel = _join_chip_series(_get_engine(request), panel)
     panel = _compute_scores(panel, _resolve_weights(preset), by_date=True)
 
     # 保留 _score_{style} 与 next_ret，按日期算截面 Pearson IC
@@ -1038,8 +1110,8 @@ def factor_ic(
       ic_std  = IC 标准差
       ic_ir   = ic_mean / ic_std（信息比率，衡量因子稳定性）
       ic_pos  = IC > 0 的交易日占比
-    事件因子 (龙虎榜机构净买入) 已落盘历史序列, 纳入 IC 回测; 其余快照因子 (舆情/预期/资金/筹码/红利)
-    无历史序列, by_date 下恒 0 → 无法回测, IC 记为 null、权重保持预设值。
+    事件因子 (龙虎榜机构净买入) 与筹码因子 (股东户数季频) 已落盘历史序列, 纳入 IC 回测;
+    其余快照因子 (舆情/预期/资金/红利) 无历史序列, by_date 下恒 0 → 无法回测, IC 记为 null、权重保持预设值。
     """
     import numpy as np
 
@@ -1071,11 +1143,11 @@ def factor_ic(
         })
         ic_ir_map[s] = ic_ir
 
-    # 建议权重：可回测风格 (8 基础 + 事件) 按 max(ic_ir, 0) 占比分配
-    # (占 1 - 其余快照风格权重合计)；其余快照风格 (舆情/预期/资金/筹码/红利,
+    # 建议权重：可回测风格 (8 基础 + 事件 + 筹码) 按 max(ic_ir, 0) 占比分配
+    # (占 1 - 其余快照风格权重合计)；其余快照风格 (舆情/预期/资金/红利,
     # 无历史序列, 不可回测) 保持预设值。
     preset_w = _resolve_weights(preset)
-    snapshot_no_series = [s for s, _ in SNAPSHOT_STYLES if s != EVENT_STYLE]
+    snapshot_no_series = [s for s, _ in SNAPSHOT_STYLES if s not in (EVENT_STYLE, CHIP_STYLE)]
     snap_total = sum(preset_w.get(s, 0.0) for s in snapshot_no_series)
     pos = {s: max(ic_ir_map.get(s, 0.0), 0.0) for s in styles}
     total = sum(pos.values())
@@ -1092,7 +1164,7 @@ def factor_ic(
         "factors": factors,
         "suggested_weights": suggested,
         "preset": preset or DEFAULT_PRESET,
-        "note": "事件因子(龙虎榜机构净买入)已落盘为历史序列, 纳入 IC 回测与建议权重; 其余快照因子(舆情/预期/资金/筹码/红利)无历史序列, 权重保持预设值。",
+        "note": "事件(龙虎榜机构净买入)、筹码(股东户数季频)已落盘为历史序列, 纳入 IC 回测与建议权重; 其余快照因子(舆情/预期/资金/红利)无历史序列, 权重保持预设值。",
     }
 
 
@@ -1190,7 +1262,7 @@ def factor_ic_rolling(
         "periods": periods,
         "summary": summary,
         "preset": preset or DEFAULT_PRESET,
-        "note": "pos_ratio=方向一致性(ic_mean>0段占比)、hit_ratio=命中稳定性(段内ic_pos>0.5段占比)，两者都高才视为稳定信号；事件因子(龙虎榜机构净买入)已落盘历史序列、纳入本表，其余快照因子(舆情/预期/资金/筹码/红利)无历史序列、不在本表内。",
+        "note": "pos_ratio=方向一致性(ic_mean>0段占比)、hit_ratio=命中稳定性(段内ic_pos>0.5段占比)，两者都高才视为稳定信号；事件(龙虎榜机构净买入)、筹码(股东户数季频)已落盘历史序列、纳入本表，其余快照因子(舆情/预期/资金/红利)无历史序列、不在本表内。",
     }
 
 
@@ -1234,6 +1306,7 @@ def _load_live_panel(request: Request, days: int, preset: str | None) -> pl.Data
 
     panel = _add_beta_60d(panel)
     panel = _join_event_series(_get_engine(request), panel)
+    panel = _join_chip_series(_get_engine(request), panel)
     panel = _compute_scores(panel, _resolve_weights(preset), by_date=True)
 
     # 过滤北交所 / ST / 退市 (当前快照口径; 北交所前缀稳定, ST/退市状态变化慢, 回放可接受)

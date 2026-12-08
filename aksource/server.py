@@ -2978,6 +2978,86 @@ def holder_num(refresh: bool = False) -> dict:
     return {"data": [], "error": "东财 F10 股东研究接口失败"}
 
 
+def _fetch_one_holder_history(sym: str) -> list[dict]:
+    """单只股票 F10 股东户数全历史 → 多期行 (每期一行, 按报告期 END_DATE 展开)。
+
+    东财 gdrs 数组约 10 期 (2.5 年季度数据), 按报告期降序。每期字段:
+    END_DATE(报告期) / HOLDER_TOTAL_NUM(户数) / TOTAL_NUM_RATIO(户数环比%) /
+    AVG_FREE_SHARES(户均流通股) / HOLD_FOCUS(集中度评级)。失败返回 [] (不抛, 保批量)。
+    注意: 接口无「公告日」字段, point-in-time 按报告期 END_DATE 对齐 (季频因子标准简化)。
+    """
+    code = sym.split(".")[0]
+    prefix = sym.split(".")[-1].lower()
+    secucode = f"{prefix}{code}"
+    try:
+        r = _requests_mod.get(
+            f"{_HOLDER_URL}?code={secucode}",
+            headers={**HEADERS, "Referer": "https://emweb.securities.eastmoney.com/"}, timeout=6,
+        )
+        if r.status_code != 200:
+            return []
+        gdrs = (r.json() or {}).get("gdrs") or []
+        out: list[dict] = []
+        for g in gdrs:
+            end_date = str(g.get("END_DATE") or "")[:10]
+            if not end_date:
+                continue
+            out.append({
+                "symbol": sym,
+                "end_date": end_date,
+                "holder_num": g.get("HOLDER_TOTAL_NUM"),
+                "holder_num_chg": g.get("TOTAL_NUM_RATIO"),
+                "avg_free_shares": g.get("AVG_FREE_SHARES"),
+                "hold_focus": _HOLD_FOCUS_MAP.get(str(g.get("HOLD_FOCUS") or "")),
+            })
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _fetch_holder_history_rows() -> list[dict]:
+    """全市场股东户数季频历史 (沪深, 排除北交所 8/4/92 前缀), 展平为 symbol×报告期。"""
+    from concurrent.futures import ThreadPoolExecutor
+    syms = _load_instruments()
+    syms = [s for s in syms if not str(s).startswith(("8", "4", "92")) and s.endswith((".SH", ".SZ"))]
+    log.info("holder_num_history: fetching %d symbols (24 threads)", len(syms))
+    rows: list[dict] = []
+    with ThreadPoolExecutor(max_workers=24) as ex:
+        for hist in ex.map(_fetch_one_holder_history, syms):
+            rows.extend(hist)
+    return rows
+
+
+@app.get("/holder_num_history")
+def holder_num_history(refresh: bool = False) -> dict:
+    """全市场股东户数季频历史 (东财 F10 股东研究, 各股约 10 期季度, 按报告期展开)。
+
+    输出行: symbol / end_date(报告期) / holder_num(户数) / holder_num_chg(环比%) /
+    avg_free_shares(户均流通股) / hold_focus(集中度 1-5)。缓存 24h; refresh=true 绕过。
+    供后端 ext_holder_num 季频 point-in-time 落盘 (一次拉取即成 2.5 年历史序列)。
+    """
+    with _HOLDER_LOCK:
+        if not refresh and _HOLDER_CACHE["rows"] and \
+                time.time() - _HOLDER_CACHE["last_ok"] < _HOLDER_TTL:
+            return {"data": _HOLDER_CACHE["rows"]}
+    try:
+        rows = _fetch_holder_history_rows()
+    except Exception as e:  # noqa: BLE001
+        log.warning("holder_num_history fetch fail: %s", e)
+        rows = []
+    if rows:
+        with _HOLDER_LOCK:
+            _HOLDER_CACHE["rows"] = rows
+            _HOLDER_CACHE["last_ok"] = time.time()
+        n_valid = sum(1 for r in rows if r.get("holder_num") is not None)
+        log.info("holder_num_history: %d rows, %d 有户数", len(rows), n_valid)
+        return {"data": rows}
+    with _HOLDER_LOCK:
+        if _HOLDER_CACHE["rows"]:
+            return {"data": _HOLDER_CACHE["rows"], "stale": True}
+    return {"data": [], "error": "东财 F10 股东研究接口失败"}
+
+
 @app.on_event("startup")
 def _start_full_rt_refresher() -> None:
     """FastAPI startup: 拉起全市场行情后台刷新线程 (90s 一轮)"""
