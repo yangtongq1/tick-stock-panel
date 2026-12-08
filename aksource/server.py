@@ -2810,6 +2810,93 @@ def dividend(refresh: bool = False) -> dict:
     return {"data": [], "error": "东财 F10 分红接口失败"}
 
 
+# ---------------------------------------------------------------------------
+# 股东户数 / 筹码集中度 (东财 F10 股东研究): 户数环比 + 户均流通股
+# ---------------------------------------------------------------------------
+_HOLDER_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/ShareholderResearch/PageAjax"
+_HOLDER_TTL = 3600.0 * 24  # 股东户数按季披露, 24h 缓存
+_HOLDER_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_HOLDER_LOCK = threading.Lock()
+
+# HOLD_FOCUS 文本 → 数值 (东财集中度评级, 供展示/备用因子)
+_HOLD_FOCUS_MAP = {
+    "非常集中": 5, "较集中": 4, "一般": 3, "较分散": 2, "非常分散": 1,
+}
+
+
+def _fetch_one_holder(sym: str) -> dict:
+    """单只股票 F10 股东户数 → {symbol, 股东户数, 户数环比, 户均流通股, 筹码集中度}。
+
+    取 gdrs 最新一期 (接口已按报告期降序)。失败返回 None 值 (不抛, 保批量)。
+    """
+    code = sym.split(".")[0]
+    prefix = sym.split(".")[-1].lower()
+    secucode = f"{prefix}{code}"
+    empty = {"symbol": sym, "股东户数": None, "户数环比": None, "户均流通股": None, "筹码集中度": None}
+    try:
+        r = _requests_mod.get(
+            f"{_HOLDER_URL}?code={secucode}",
+            headers={**HEADERS, "Referer": "https://emweb.securities.eastmoney.com/"}, timeout=6,
+        )
+        if r.status_code != 200:
+            return empty
+        gdrs = (r.json() or {}).get("gdrs") or []
+        if not gdrs:
+            return empty
+        latest = gdrs[0]
+        return {
+            "symbol": sym,
+            "股东户数": latest.get("HOLDER_TOTAL_NUM"),
+            "户数环比": latest.get("TOTAL_NUM_RATIO"),
+            "户均流通股": latest.get("AVG_FREE_SHARES"),
+            "筹码集中度": _HOLD_FOCUS_MAP.get(str(latest.get("HOLD_FOCUS") or "")),
+        }
+    except Exception:  # noqa: BLE001
+        return empty
+
+
+def _fetch_holder_rows() -> list[dict]:
+    """全市场股东户数 (沪深, 排除北交所 8/4/92 前缀)。"""
+    from concurrent.futures import ThreadPoolExecutor
+    syms = _load_instruments()
+    syms = [s for s in syms if not str(s).startswith(("8", "4", "92")) and s.endswith((".SH", ".SZ"))]
+    log.info("holder_num: fetching %d symbols (24 threads)", len(syms))
+    rows: list[dict] = []
+    with ThreadPoolExecutor(max_workers=24) as ex:
+        for row in ex.map(_fetch_one_holder, syms):
+            rows.append(row)
+    return rows
+
+
+@app.get("/holder_num")
+def holder_num(refresh: bool = False) -> dict:
+    """全市场股东户数 (东财 F10 股东研究, 最新报告期)。
+
+    输出行: symbol / 股东户数 / 户数环比(%) / 户均流通股 / 筹码集中度(1-5)。
+    户数环比为负 = 户数下降 = 筹码集中 = 主力吸筹信号 (消费端反向)。缓存 24h; refresh=true 绕过。
+    """
+    with _HOLDER_LOCK:
+        if not refresh and _HOLDER_CACHE["rows"] and \
+                time.time() - _HOLDER_CACHE["last_ok"] < _HOLDER_TTL:
+            return {"data": _HOLDER_CACHE["rows"]}
+    try:
+        rows = _fetch_holder_rows()
+    except Exception as e:  # noqa: BLE001
+        log.warning("holder_num fetch fail: %s", e)
+        rows = []
+    if rows:
+        with _HOLDER_LOCK:
+            _HOLDER_CACHE["rows"] = rows
+            _HOLDER_CACHE["last_ok"] = time.time()
+        n_valid = sum(1 for r in rows if r.get("股东户数") is not None)
+        log.info("holder_num: %d symbols, %d 有户数", len(rows), n_valid)
+        return {"data": rows}
+    with _HOLDER_LOCK:
+        if _HOLDER_CACHE["rows"]:
+            return {"data": _HOLDER_CACHE["rows"], "stale": True}
+    return {"data": [], "error": "东财 F10 股东研究接口失败"}
+
+
 @app.on_event("startup")
 def _start_full_rt_refresher() -> None:
     """FastAPI startup: 拉起全市场行情后台刷新线程 (90s 一轮)"""

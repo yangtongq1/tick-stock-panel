@@ -380,6 +380,10 @@ export interface FactorRankRow {
   _score_交易活跃度: number | null
   _score_技术: number | null
   _score_舆情: number | null
+  _score_预期: number | null
+  _score_资金: number | null
+  _score_事件: number | null
+  _score_筹码: number | null
   _score_红利: number | null
 }
 

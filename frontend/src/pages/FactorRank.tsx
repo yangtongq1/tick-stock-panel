@@ -35,7 +35,7 @@ function pctColor(v: number | null | undefined) {
   return 'text-muted'
 }
 
-const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_交易活跃度' | '_score_技术' | '_score_舆情' | '_score_红利'>; label: string }[] = [
+const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_质量' | '_score_成长' | '_score_价值' | '_score_规模' | '_score_低波动' | '_score_交易活跃度' | '_score_技术' | '_score_舆情' | '_score_预期' | '_score_资金' | '_score_事件' | '_score_筹码' | '_score_红利'>; label: string }[] = [
   { key: '_score_动量', label: '动量' },
   { key: '_score_质量', label: '质量' },
   { key: '_score_成长', label: '成长' },
@@ -45,6 +45,10 @@ const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_�
   { key: '_score_交易活跃度', label: '交易活跃度' },
   { key: '_score_技术', label: '技术' },
   { key: '_score_舆情', label: '舆情' },
+  { key: '_score_预期', label: '预期' },
+  { key: '_score_资金', label: '资金' },
+  { key: '_score_事件', label: '事件' },
+  { key: '_score_筹码', label: '筹码' },
   { key: '_score_红利', label: '红利' },
 ]
 
@@ -897,7 +901,7 @@ export function FactorRank() {
     <div className="flex min-h-full flex-col gap-4 p-4 md:p-6">
       <PageHeader
         title="量化投研排名"
-        subtitle="多因子综合评分 · 9 风格因子加权（动量/质量/成长/价值/规模/低波动/交易活跃度/技术/舆情）"
+        subtitle="多因子综合评分 · 14 风格因子加权（8 个可回测量价/财务风格 + 舆情/预期/资金/事件/筹码/红利 6 个快照风格）"
         titleExtra={data?.data_date ? (
           <span className="rounded-md bg-info/10 px-2 py-0.5 text-[10px] text-info">{data.data_date}</span>
         ) : undefined}
@@ -1123,7 +1127,7 @@ export function FactorRank() {
       </div>
 
       <p className="text-[10px] text-muted">
-        综合得分 = 风格因子加权（默认「去噪」方案：仅交易活跃度/动量/低波动 + 舆情，其余噪声因子权重已归零，见上方「风格权重」或切换预设），风格内因子等权、截面 z 分标准化。舆情因子来自人气榜与研报评级，覆盖率有限、缺失填中性。点击任意一行可查看个股日K与成交详情。
+        综合得分 = 风格因子加权（默认「去噪」方案：仅交易活跃度/动量/低波动有稳定正信号，其余量价/财务噪声因子权重归零；舆情/预期/资金/事件/筹码/红利 6 个快照因子为观察仓小权重，见上方「风格权重」或切换预设），风格内因子等权、截面 z 分标准化。快照因子（舆情/预期/资金/事件/筹码/红利）仅当日截面、覆盖率有限、缺失填中性。点击任意一行可查看个股日K与成交详情。
       </p>
 
       <StockPreviewDialog

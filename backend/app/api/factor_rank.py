@@ -28,17 +28,48 @@ STYLE_FACTORS: list[tuple[str, list[str]]] = [
     ("技术", ["rsi_6", "rsi_24", "kdj_k", "kdj_d"]),
 ]
 
-# 舆情风格因子：数据来自 ext_data 快照表（人气榜 + 研报评级 + 股吧情绪），不在因子面板里，
+# 舆情风格因子：纯情绪/关注度。数据来自 ext_data 快照表（人气榜 + 股吧情绪），不在因子面板里，
 # 由 _load_sentiment 单独加载并合成。仅当日截面有数据（历史回测 by_date=True 时全 0）。
 # 子因子 (合成列名, 是否反向)：反向 = 数值越小越优。
 # 关键: 热度要区分方向——「涨出来的热度」算正、「跌出来的热度」算负, 由 hot_directional 承载。
+# 分析师评级/预测 EPS 已移入「预期」风格（语义更准）。
 SENTIMENT_STYLE = "舆情"
 SENTIMENT_FACTORS: list[tuple[str, bool]] = [
     ("hot_directional", False),      # 带方向热度 = 热度强度 × 涨跌方向 (涨正跌负)
     ("hot_rank_change_hist", False), # 较长周期排名变化, 正=关注度上升
-    ("report_rating_value", False),  # 评级值 买入3>增持2>中性0, 越大越看好
-    ("report_predict_eps", False),   # 下一财年机构预测 EPS, 越大越好
     ("guba_sentiment", False),       # 股吧散户情绪 (-1~1, 正=偏多 负=偏空)
+]
+
+# 预期风格因子（分析师预期，公募指增核心 alpha）：数据来自 ext_data/ext_research_report。
+# 评级值(买入3>增持2>中性0)、评级变化(上调正/下调负)、预测 EPS、预测 PE(越低越优)。
+EXPECT_STYLE = "预期"
+EXPECT_FACTORS: list[tuple[str, bool]] = [
+    ("report_rating_value", False),   # 评级值 买入3>增持2>中性0, 越大越看好
+    ("report_rating_change", False),  # 评级变化, 正=上调/关注升温
+    ("report_predict_eps", False),    # 下一财年机构预测 EPS, 越大越好
+    ("report_predict_pe", True),      # 预期 PE, 越低越优 (前瞻估值)
+]
+
+# 资金风格因子（资金面）：主力净流入占比 + 融资余额变化。数据来自 ext_data/ext_fund_flow
+# 与 ext_data/ext_margin_detail。主力=特大单+大单；融资余额变化率反映杠杆资金情绪。
+FUND_STYLE = "资金"
+FUND_FACTORS: list[tuple[str, bool]] = [
+    ("main_net_inflow_ratio", False),  # 主力净流入占比 = (特大单+大单净额)/成交额
+    ("margin_balance_chg", False),     # 融资余额 N 日变化率, 正=杠杆资金加仓
+]
+
+# 事件风格因子（龙虎榜）：机构专用席位净买入强度。数据来自 aksource /dragon_tiger。
+EVENT_STYLE = "事件"
+EVENT_FACTORS: list[tuple[str, bool]] = [
+    ("dragon_tiger_org_net", False),  # 机构席位净买入强度 (净额/成交额)
+]
+
+# 筹码风格因子（筹码面）：股东户数环比 + 筹码集中度。数据来自东财 F10 股东研究
+# (经本地 aksource /holder_num)。户数下降=筹码集中=主力吸筹(反向); HOLD_FOCUS 集中度越高越优。
+CHIP_STYLE = "筹码"
+CHIP_FACTORS: list[tuple[str, bool]] = [
+    ("holder_num_chg", True),        # 股东户数环比 (户数增=散户化, 反向)
+    ("chip_concentration", False),   # 筹码集中度 (HOLD_FOCUS), 越高越优
 ]
 
 # 红利风格因子：股息率 (TTM 每股现金股利 / 收盘价)。数据来自东财 F10 分红送配
@@ -48,6 +79,20 @@ DIVIDEND_STYLE = "红利"
 DIVIDEND_FACTORS: list[tuple[str, bool]] = [
     ("dividend_yield", False),  # 股息率 TTM, 越高越优 (防御/价值)
 ]
+
+# 全部快照风格（无历史序列，仅当日截面；by_date=True 时得分全 0）。
+# 顺序即展示顺序；统一走 _snapshot_score 做 z-score + clip ±3 + 缺失填 0。
+SNAPSHOT_STYLES: list[tuple[str, list[tuple[str, bool]]]] = [
+    (SENTIMENT_STYLE, SENTIMENT_FACTORS),
+    (EXPECT_STYLE, EXPECT_FACTORS),
+    (FUND_STYLE, FUND_FACTORS),
+    (EVENT_STYLE, EVENT_FACTORS),
+    (CHIP_STYLE, CHIP_FACTORS),
+    (DIVIDEND_STYLE, DIVIDEND_FACTORS),
+]
+
+# 全部风格名（8 基础 + 6 快照），顺序即展示顺序。
+ALL_STYLES: list[str] = [s for s, _ in STYLE_FACTORS] + [s for s, _ in SNAPSHOT_STYLES]
 
 # 动态合成因子（z-score 前由基础因子算出）：盈利收益率 EP = ROE / PB
 DYNAMIC_FACTORS: dict[str, str] = {"ep_latest": "roe_latest / pb_latest"}
@@ -74,18 +119,19 @@ REVERSE_FACTORS = {
 WEIGHT_PRESETS: dict[str, dict[str, float]] = {
     # 去噪(2026-12-07 /ic days=250, 258交易日 IC_IR): 质量0.018/价值0.024/技术0.016≈0 纯噪声,
     # 成长-0.062/规模-0.031 负(反向噪声) → 权重全归 0 停用; 只留有信号的交易活跃度0.313/动量0.068/低波动0.057,
-    # 按正 IC_IR 归一化到 90% + 另类 10%(舆情+红利)。规模原已中性化, 一并停用。
-    # 红利为快照因子(股息率 TTM, 无历史序列不可回测), 与舆情共占「另类」桶: 舆情 5% + 红利 5%。
-    "去噪": {"交易活跃度": 0.64, "动量": 0.14, "低波动": 0.12, "质量": 0.0, "成长": 0.0, "价值": 0.0, "规模": 0.0, "技术": 0.0, "舆情": 0.05, "红利": 0.05},
-    "行业对标": {"动量": 0.18, "技术": 0.12, "低波动": 0.12, "交易活跃度": 0.15, "成长": 0.11, "质量": 0.12, "价值": 0.10, "规模": 0.0, "舆情": 0.05, "红利": 0.05},
+    # 按正 IC_IR 归一化到 90% + 另类 10%。规模原已中性化, 一并停用。
+    # 另类桶(10%)已由「舆情+红利」扩展为 6 个快照风格(舆情/预期/资金/事件/筹码/红利),
+    # 因快照因子无历史序列不可回测, 先给观察仓小权重, 待 IC 实证后再校准。
+    "去噪": {"交易活跃度": 0.64, "动量": 0.14, "低波动": 0.12, "质量": 0.0, "成长": 0.0, "价值": 0.0, "规模": 0.0, "技术": 0.0, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.02, "筹码": 0.01, "红利": 0.01},
+    "行业对标": {"动量": 0.18, "技术": 0.12, "低波动": 0.12, "交易活跃度": 0.15, "成长": 0.11, "质量": 0.12, "价值": 0.10, "规模": 0.0, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.02, "筹码": 0.01, "红利": 0.01},
     # 数据校准(2026-12-07 /ic days=120, 258交易日): 按 IC_IR 收缩校准 —— 交易活跃度 IC_IR 0.31 最强(cap 25%),
     # 动量/低波动次之; 成长 IC_IR -0.06 负(降观察仓), 规模 IC_IR -0.03 负(中性化确认); 质量/价值/技术 IC 弱降权。
-    "数据校准": {"交易活跃度": 0.25, "动量": 0.20, "低波动": 0.12, "质量": 0.09, "价值": 0.09, "技术": 0.08, "成长": 0.07, "规模": 0.0, "舆情": 0.05, "红利": 0.05},
-    "均衡": {"动量": 0.14, "质量": 0.14, "成长": 0.14, "价值": 0.14, "规模": 0.09, "低波动": 0.09, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.03, "红利": 0.05},
-    "动量成长": {"动量": 0.23, "成长": 0.23, "质量": 0.09, "价值": 0.09, "规模": 0.05, "低波动": 0.05, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.03, "红利": 0.05},
-    "价值质量": {"质量": 0.23, "价值": 0.23, "成长": 0.09, "动量": 0.09, "规模": 0.09, "低波动": 0.09, "交易活跃度": 0.05, "技术": 0.05, "舆情": 0.03, "红利": 0.05},
-    "低波防御": {"低波动": 0.23, "质量": 0.18, "交易活跃度": 0.14, "价值": 0.09, "规模": 0.09, "动量": 0.09, "成长": 0.05, "技术": 0.05, "舆情": 0.03, "红利": 0.05},
-    "等权": {**{s: 1.0 / 10 for s, _ in STYLE_FACTORS}, "舆情": 1.0 / 10, "红利": 1.0 / 10},
+    "数据校准": {"交易活跃度": 0.25, "动量": 0.20, "低波动": 0.12, "质量": 0.09, "价值": 0.09, "技术": 0.08, "成长": 0.07, "规模": 0.0, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.02, "筹码": 0.01, "红利": 0.01},
+    "均衡": {"动量": 0.14, "质量": 0.14, "成长": 0.14, "价值": 0.14, "规模": 0.07, "低波动": 0.09, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.02, "筹码": 0.01, "红利": 0.01},
+    "动量成长": {"动量": 0.23, "成长": 0.23, "质量": 0.09, "价值": 0.09, "规模": 0.03, "低波动": 0.05, "交易活跃度": 0.09, "技术": 0.09, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.02, "筹码": 0.01, "红利": 0.01},
+    "价值质量": {"质量": 0.23, "价值": 0.23, "成长": 0.09, "动量": 0.09, "规模": 0.07, "低波动": 0.09, "交易活跃度": 0.05, "技术": 0.05, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.02, "筹码": 0.01, "红利": 0.01},
+    "低波防御": {"低波动": 0.23, "质量": 0.18, "交易活跃度": 0.14, "价值": 0.09, "规模": 0.07, "动量": 0.09, "成长": 0.05, "技术": 0.05, "舆情": 0.02, "预期": 0.02, "资金": 0.02, "事件": 0.02, "筹码": 0.01, "红利": 0.01},
+    "等权": {**{s: 1.0 / 14 for s, _ in STYLE_FACTORS}, **{s: 1.0 / 14 for s, _ in SNAPSHOT_STYLES}},
 }
 
 DEFAULT_PRESET = "去噪"
@@ -211,16 +257,21 @@ def _load_name_map(engine) -> pl.DataFrame:
     ).unique(subset=["symbol"], keep="last")
 
 
-def _load_sentiment(engine) -> pl.DataFrame:
-    """读人气榜 + 研报评级 + 股吧情绪快照表, 返回 symbol -> 舆情子因子列 (无数据的股票缺失)。
+def _data_dir(engine):
+    repo = getattr(engine, "repo", None)
+    return getattr(getattr(repo, "store", None), "data_dir", None)
 
-    三张表均为 snapshot 模式 (ext_data/<id>/part.parquet), 覆盖率天然有限:
-    人气榜只吐前 100, 研报 30 天约数百只, 股吧覆盖人气榜中抓取成功的标的。
+
+def _load_sentiment(engine) -> pl.DataFrame:
+    """读人气榜 + 股吧情绪快照表, 返回 symbol -> 舆情子因子列 (无数据的股票缺失)。
+
+    两张表均为 snapshot 模式 (ext_data/<id>/part.parquet), 覆盖率天然有限:
+    人气榜只吐前 100, 股吧覆盖人气榜中抓取成功的标的。
     缺失在 _compute_scores 里填中性。hot_directional 由人气榜 rank 与当日
     涨跌幅 change_pct 合成: 热度强度 × 涨跌方向 (涨的热度正、跌的热度负)。
+    分析师评级/预测已移入「预期」风格 (_load_expect)。
     """
-    repo = getattr(engine, "repo", None)
-    data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
+    data_dir = _data_dir(engine)
     if data_dir is None:
         return pl.DataFrame()
 
@@ -252,20 +303,7 @@ def _load_sentiment(engine) -> pl.DataFrame:
         except Exception:  # noqa: BLE001
             pass
 
-    # 2) 研报 → 评级值 + 预测 EPS
-    rp = data_dir / "ext_data" / "ext_research_report" / "part.parquet"
-    if rp.exists():
-        try:
-            rep = pl.read_parquet(rp)
-            if "symbol" in rep.columns:
-                need = {k: v for k, v in {"rating_value": "report_rating_value", "predict_eps": "report_predict_eps"}.items() if k in rep.columns}
-                if need:
-                    rep = rep.select([pl.col("symbol"), *[pl.col(k).cast(pl.Float64).alias(v) for k, v in need.items()]])
-                    frames.append(rep.unique(subset=["symbol"], keep="last"))
-        except Exception:  # noqa: BLE001
-            pass
-
-    # 3) 股吧情绪 → 散户情绪
+    # 2) 股吧情绪 → 散户情绪
     gp = data_dir / "ext_data" / "ext_guba_sentiment" / "part.parquet"
     if gp.exists():
         try:
@@ -273,6 +311,134 @@ def _load_sentiment(engine) -> pl.DataFrame:
             if "symbol" in gub.columns and "sentiment_score" in gub.columns:
                 gub = gub.select([pl.col("symbol"), pl.col("sentiment_score").cast(pl.Float64).alias("guba_sentiment")])
                 frames.append(gub.unique(subset=["symbol"], keep="last"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not frames:
+        return pl.DataFrame()
+    out = frames[0]
+    for f in frames[1:]:
+        out = out.join(f, on="symbol", how="outer", coalesce=True)
+    return out
+
+
+def _load_expect(engine) -> pl.DataFrame:
+    """读研报评级快照表, 返回 symbol -> 分析师预期因子列 (评级值/评级变化/预测EPS/预期PE)。
+
+    东财研报中心 ratingChange 为评级动态(正=上调/关注升温), predictNextYearPe 为
+    下一财年预期 PE(越低越优, 反向由 EXPECT_FACTORS 承载)。
+    """
+    data_dir = _data_dir(engine)
+    if data_dir is None:
+        return pl.DataFrame()
+    rp = data_dir / "ext_data" / "ext_research_report" / "part.parquet"
+    if not rp.exists():
+        return pl.DataFrame()
+    try:
+        rep = pl.read_parquet(rp)
+        if "symbol" not in rep.columns:
+            return pl.DataFrame()
+        need = {
+            "rating_value": "report_rating_value",
+            "rating_change": "report_rating_change",
+            "predict_eps": "report_predict_eps",
+            "predict_pe": "report_predict_pe",
+        }
+        cols = [pl.col("symbol")] + [pl.col(k).cast(pl.Float64).alias(v) for k, v in need.items() if k in rep.columns]
+        return rep.select(cols).unique(subset=["symbol"], keep="last")
+    except Exception:  # noqa: BLE001
+        return pl.DataFrame()
+
+
+def _sina_to_symbol(x: str) -> str | None:
+    """新浪式代码 'sh600519'/'sz000001'/'bj830832' → '600519.SH'/'000001.SZ'/'830832.BJ'。"""
+    if not x:
+        return None
+    s = str(x).strip().lower()
+    if len(s) < 3 or s[:2] not in ("sh", "sz", "bj"):
+        return None
+    return f"{s[2:]}.{s[:2].upper()}"
+
+
+def _margin_code_to_symbol(code: str) -> str | None:
+    """两融纯数字代码 → symbol；过滤 ETF(5/15/16 开头)与北交所(8/4/92)。"""
+    c = str(code).strip()
+    if len(c) != 6 or not c.isdigit():
+        return None
+    if c.startswith(("5", "15", "16", "8", "4", "92")):
+        return None
+    if c.startswith("6"):
+        return f"{c}.SH"
+    if c.startswith(("0", "3", "2")):
+        return f"{c}.SZ"
+    return None
+
+
+def _load_fund(engine) -> pl.DataFrame:
+    """读个股资金流 + 两融明细快照表, 返回 symbol -> 资金面因子列。
+
+    主力净流入占比 = (特大单净额 + 大单净额) / 成交额 (成交额=0 时填 0);
+    融资余额变化率 = 最新融资余额 / 上一分区融资余额 - 1 (ext_margin_detail 的 timeseries)。
+    注意: ext_fund_flow 的 symbol 是新浪式小写前缀(sh600519), ext_margin_detail 无 symbol
+    列只有纯数字股票代码 → 均需转成 '600519.SH' 格式与因子面板对齐。
+    """
+    data_dir = _data_dir(engine)
+    if data_dir is None:
+        return pl.DataFrame()
+
+    frames: list[pl.DataFrame] = []
+
+    # 1) 主力净流入占比 (ext_fund_flow, timeseries 最新分区)
+    ff = data_dir / "ext_data" / "ext_fund_flow" / "timeseries"
+    if ff.exists():
+        try:
+            parts = sorted([p for p in ff.glob("date=*/part.parquet")])
+            if parts:
+                mf = pl.read_parquet(parts[-1])
+                if "symbol" in mf.columns:
+                    # 转换 symbol 后按拉取时间取最新快照 (盘中多次刷新, 取收盘前最近)
+                    mf = mf.with_columns(
+                        pl.col("symbol").map_elements(_sina_to_symbol, return_dtype=pl.Utf8).alias("symbol")
+                    ).filter(pl.col("symbol").is_not_null())
+                    if "__pull_ts__" in mf.columns:
+                        mf = mf.sort("__pull_ts__").unique(subset=["symbol"], keep="last")
+                    else:
+                        mf = mf.unique(subset=["symbol"], keep="last")
+                    # 主力净流入占比 = 净流入率 (东财主力口径, 已=主力净流入/成交额);
+                    # 大单/中单净额在部分源为空, 退回 特大单净额/成交额
+                    if "净流入率" in mf.columns:
+                        mf = mf.with_columns(pl.col("净流入率").cast(pl.Float64).alias("main_net_inflow_ratio"))
+                    elif "特大单净额" in mf.columns and "成交额" in mf.columns:
+                        mf = mf.with_columns(
+                            (pl.col("特大单净额").cast(pl.Float64) / pl.when(pl.col("成交额") > 0).then(pl.col("成交额").cast(pl.Float64)).otherwise(None)).alias("main_net_inflow_ratio")
+                        )
+                    if "main_net_inflow_ratio" in mf.columns:
+                        frames.append(mf.select(["symbol", "main_net_inflow_ratio"]))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 2) 融资余额变化率 (ext_margin_detail, timeseries 分区)
+    md = data_dir / "ext_data" / "ext_margin_detail" / "timeseries"
+    if md.exists():
+        try:
+            parts = sorted([p for p in md.glob("date=*/part.parquet")])
+            if len(parts) >= 2:
+                latest = pl.read_parquet(parts[-1])
+                prev = pl.read_parquet(parts[-2])
+                if "股票代码" in latest.columns and "融资余额" in latest.columns and "股票代码" in prev.columns and "融资余额" in prev.columns:
+                    latest = latest.with_columns(
+                        pl.col("股票代码").cast(pl.Utf8).map_elements(_margin_code_to_symbol, return_dtype=pl.Utf8).alias("symbol")
+                    ).filter(pl.col("symbol").is_not_null())
+                    prev = prev.with_columns(
+                        pl.col("股票代码").cast(pl.Utf8).map_elements(_margin_code_to_symbol, return_dtype=pl.Utf8).alias("symbol")
+                    ).filter(pl.col("symbol").is_not_null())
+                    latest = latest.select([pl.col("symbol"), pl.col("融资余额").cast(pl.Float64).alias("_rz_now")]).unique(subset=["symbol"], keep="last")
+                    prev = prev.select([pl.col("symbol"), pl.col("融资余额").cast(pl.Float64).alias("_rz_prev")]).unique(subset=["symbol"], keep="last")
+                    rz = latest.join(prev, on="symbol", how="left")
+                    rz = rz.with_columns(
+                        (pl.col("_rz_now") / pl.when(pl.col("_rz_prev") > 0).then(pl.col("_rz_prev")).otherwise(None) - 1.0).alias("margin_balance_chg")
+                    )
+                    frames.append(rz.select(["symbol", "margin_balance_chg"]))
         except Exception:  # noqa: BLE001
             pass
 
@@ -316,6 +482,97 @@ def _load_dividend() -> pl.DataFrame:
     ).unique(subset=["symbol"], keep="last")
 
 
+_EVENT_CACHE: dict = {"df": pl.DataFrame(), "last_ok": 0.0}
+_EVENT_TTL_S = 3600.0 * 6
+
+
+def _load_event(engine) -> pl.DataFrame:
+    """读龙虎榜机构席位, 返回 symbol -> dragon_tiger_org_net (机构净买入强度)。
+
+    机构净买入 = Σ(机构专用席位对该股的 buy - sell); 强度 = 机构净买入 / 上榜成交额。
+    数据经 aksource /dragon_tiger: board=org (席位→stocks 明细) 聚合净买入,
+    board=all (个股榜单) 提供 amount 成交额作分母。仅当日截面 (T 日盘后发布),
+    by_date=True 历史回测无数据 → 全 0。
+    """
+    import time as _time
+    if not _EVENT_CACHE["df"].is_empty() and _time.time() - _EVENT_CACHE["last_ok"] < _EVENT_TTL_S:
+        return _EVENT_CACHE["df"]
+    try:
+        import httpx
+        with httpx.Client(trust_env=False, timeout=120.0) as client:
+            org = client.get("http://127.0.0.1:3021/dragon_tiger", params={"board": "org"})
+            org.raise_for_status()
+            seats = (org.json() or {}).get("data") or []
+            allr = client.get("http://127.0.0.1:3021/dragon_tiger", params={"board": "all"})
+            allr.raise_for_status()
+            all_rows = (allr.json() or {}).get("data") or []
+        # 聚合机构席位 → 每只股票机构净买入 (buy - sell)
+        net: dict[str, float] = {}
+        for s in seats:
+            for code, st in (s.get("stocks") or {}).items():
+                sym = st.get("thscode") or code
+                try:
+                    net[sym] = net.get(sym, 0.0) + (float(st.get("buy") or 0) - float(st.get("sell") or 0))
+                except (TypeError, ValueError):
+                    continue
+        # 上榜成交额 (board=all 的 amount)
+        amt: dict[str, float] = {}
+        for it in all_rows:
+            sym = it.get("thscode")
+            try:
+                a = float(it.get("amount") or 0)
+            except (TypeError, ValueError):
+                a = 0.0
+            if sym and a > 0:
+                amt[sym] = a
+        rows = [
+            {"symbol": sym, "dragon_tiger_org_net": n / amt[sym]}
+            for sym, n in net.items() if amt.get(sym)
+        ]
+        out = pl.DataFrame(rows, schema={"symbol": pl.Utf8, "dragon_tiger_org_net": pl.Float64}) if rows else pl.DataFrame()
+        if not out.is_empty():
+            _EVENT_CACHE["df"] = out
+            _EVENT_CACHE["last_ok"] = _time.time()
+        return out
+    except Exception:  # noqa: BLE001
+        return _EVENT_CACHE["df"]
+
+
+_HOLDER_CACHE: dict = {"rows": [], "last_ok": 0.0}
+_HOLDER_TTL_S = 3600.0 * 24
+
+
+def _load_chip(engine) -> pl.DataFrame:
+    """读股东户数快照 (经本地 aksource /holder_num), 返回 symbol -> 筹码因子列。
+
+    holder_num_chg = 户数环比 (户数增=散户化, 反向由 CHIP_FACTORS 承载);
+    chip_concentration = 户均流通股 (越大越集中)。仅当日截面, by_date=True 全 0。
+    """
+    import time as _time
+    if _HOLDER_CACHE["rows"] and _time.time() - _HOLDER_CACHE["last_ok"] < _HOLDER_TTL_S:
+        rows = _HOLDER_CACHE["rows"]
+    else:
+        try:
+            import httpx
+            with httpx.Client(trust_env=False, timeout=300.0) as client:
+                r = client.get("http://127.0.0.1:3021/holder_num")
+                r.raise_for_status()
+                rows = (r.json() or {}).get("data") or []
+            _HOLDER_CACHE["rows"] = rows
+            _HOLDER_CACHE["last_ok"] = _time.time()
+        except Exception:  # noqa: BLE001
+            rows = _HOLDER_CACHE["rows"]
+    if not rows:
+        return pl.DataFrame()
+    df = pl.DataFrame(rows)
+    keep = ["symbol"]
+    if "户数环比" in df.columns:
+        keep.append(pl.col("户数环比").cast(pl.Float64).alias("holder_num_chg"))
+    if "户均流通股" in df.columns:
+        keep.append(pl.col("户均流通股").cast(pl.Float64).alias("chip_concentration"))
+    return df.select(keep).unique(subset=["symbol"], keep="last")
+
+
 def _compute_scores(
     df: pl.DataFrame, weights: dict[str, float], *, by_date: bool = False,
 ) -> pl.DataFrame:
@@ -332,9 +589,9 @@ def _compute_scores(
         for f in factors:
             z = f"_z_{f}"
             if by_date:
-                expr = (pl.col(f) - pl.col(f).mean().over("date")) / pl.col(f).std().over("date")
+                expr = ((pl.col(f) - pl.col(f).mean().over("date")) / pl.col(f).std().over("date")).fill_nan(0.0)
             else:
-                expr = (pl.col(f) - pl.col(f).mean()) / pl.col(f).std()
+                expr = ((pl.col(f) - pl.col(f).mean()) / pl.col(f).std()).fill_nan(0.0)
             df = df.with_columns(expr.alias(z))
             if f in REVERSE_FACTORS:
                 df = df.with_columns((-pl.col(z)).alias(z))
@@ -345,62 +602,41 @@ def _compute_scores(
         df = df.with_columns(pl.mean_horizontal([pl.col(f"_z_{f}") for f in factors]).alias(scol))
         df = df.with_columns(pl.when(pl.col(scol).is_null()).then(0.0).otherwise(pl.col(scol)).alias(scol))
 
-    # 舆情风格得分 (快照因子, 仅当日截面; by_date 历史回测无数据 → 全 0)
-    # 覆盖率低 (人气榜前100/研报数百只/股吧数十只), z-score 后 clip ±3 防极端值主导;
-    # 缺失 (未进榜/无研报/无股吧样本) 填 0 中性, 不扰动无舆情数据的股票。
-    # 方向由 hot_directional(涨正跌负) 与 guba_sentiment(偏多偏空) 承载。
-    sent_z_cols: list[str] = []
-    if by_date:
-        df = df.with_columns(pl.lit(0.0).alias(f"_score_{SENTIMENT_STYLE}"))
-    else:
-        for col, rev in SENTIMENT_FACTORS:
+    # 快照风格得分 (舆情/预期/资金/事件/筹码/红利, 无历史序列仅当日截面;
+    # by_date 历史回测无数据 → 全 0)。z-score 后 clip ±3 防极端值主导,
+    # 缺失 (未进榜/无研报/无资金流/无龙虎榜/无户数/无分红) 填 0 中性, 不扰动无数据股票。
+    snap_z_cols: list[str] = []
+    for style, factors in SNAPSHOT_STYLES:
+        scol = f"_score_{style}"
+        if by_date:
+            df = df.with_columns(pl.lit(0.0).alias(scol))
+            continue
+        style_z_cols: list[str] = []
+        for col, rev in factors:
             if col not in df.columns:
                 continue
-            z = f"_z_sent_{col}"
+            z = f"_z_snap_{col}"
             df = df.with_columns(
-                ((pl.col(col) - pl.col(col).mean()) / pl.col(col).std()).clip(-3.0, 3.0).alias(z)
+                ((pl.col(col) - pl.col(col).mean()) / pl.col(col).std()).fill_nan(0.0).clip(-3.0, 3.0).alias(z)
             )
             if rev:
                 df = df.with_columns((-pl.col(z)).alias(z))
-            sent_z_cols.append(z)
-        if sent_z_cols:
-            sent = pl.mean_horizontal([pl.col(z) for z in sent_z_cols])
+            style_z_cols.append(z)
+            snap_z_cols.append(z)
+        if style_z_cols:
+            sscore = pl.mean_horizontal([pl.col(z) for z in style_z_cols])
             df = df.with_columns(
-                pl.when(sent.is_null()).then(0.0).otherwise(sent).alias(f"_score_{SENTIMENT_STYLE}")
+                pl.when(sscore.is_null()).then(0.0).otherwise(sscore).alias(scol)
             )
         else:
-            df = df.with_columns(pl.lit(0.0).alias(f"_score_{SENTIMENT_STYLE}"))
-
-    # 红利风格得分 (股息率快照因子, 仅当日截面; by_date 历史回测无数据 → 全 0)
-    # 与舆情同属「快照截面因子」: z-score 后 clip ±3, 缺失 (无分红) 填 0 中性。
-    div_z_cols: list[str] = []
-    if by_date:
-        df = df.with_columns(pl.lit(0.0).alias(f"_score_{DIVIDEND_STYLE}"))
-    else:
-        for col, rev in DIVIDEND_FACTORS:
-            if col not in df.columns:
-                continue
-            z = f"_z_div_{col}"
-            df = df.with_columns(
-                ((pl.col(col) - pl.col(col).mean()) / pl.col(col).std()).clip(-3.0, 3.0).alias(z)
-            )
-            if rev:
-                df = df.with_columns((-pl.col(z)).alias(z))
-            div_z_cols.append(z)
-        if div_z_cols:
-            div = pl.mean_horizontal([pl.col(z) for z in div_z_cols])
-            df = df.with_columns(
-                pl.when(div.is_null()).then(0.0).otherwise(div).alias(f"_score_{DIVIDEND_STYLE}")
-            )
-        else:
-            df = df.with_columns(pl.lit(0.0).alias(f"_score_{DIVIDEND_STYLE}"))
+            df = df.with_columns(pl.lit(0.0).alias(scol))
 
     composite = pl.lit(0.0)
     for style, _ in STYLE_FACTORS:
         composite = composite + pl.col(f"_score_{style}") * weights.get(style, 0.0)
-    composite = composite + pl.col(f"_score_{SENTIMENT_STYLE}") * weights.get(SENTIMENT_STYLE, 0.0)
-    composite = composite + pl.col(f"_score_{DIVIDEND_STYLE}") * weights.get(DIVIDEND_STYLE, 0.0)
-    return df.with_columns(composite.alias("composite_score")).drop(z_cols + sent_z_cols + div_z_cols)
+    for style, _ in SNAPSHOT_STYLES:
+        composite = composite + pl.col(f"_score_{style}") * weights.get(style, 0.0)
+    return df.with_columns(composite.alias("composite_score")).drop(z_cols + snap_z_cols)
 
 
 def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFrame, str]:
@@ -415,11 +651,27 @@ def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFram
     latest_date = panel["date"].max()
     cross = panel.filter(pl.col("date") == latest_date).unique(subset=["symbol"], keep="last")
 
-    # 先附加舆情子因子 (人气榜 + 研报评级, 无数据的股票列为 null),
-    # 必须在 _compute_scores 之前 join, 否则舆情得分因缺列恒为 0
+    # 先附加快照子因子 (舆情/预期/资金/事件/筹码/红利), 无数据的股票列为 null,
+    # 必须在 _compute_scores 之前 join, 否则对应风格得分因缺列恒为 0。
     sentiment = _load_sentiment(engine)
     if not sentiment.is_empty():
         cross = cross.join(sentiment, on="symbol", how="left")
+
+    expect = _load_expect(engine)
+    if not expect.is_empty():
+        cross = cross.join(expect, on="symbol", how="left")
+
+    fund = _load_fund(engine)
+    if not fund.is_empty():
+        cross = cross.join(fund, on="symbol", how="left")
+
+    event = _load_event(engine)
+    if not event.is_empty():
+        cross = cross.join(event, on="symbol", how="left")
+
+    chip = _load_chip(engine)
+    if not chip.is_empty():
+        cross = cross.join(chip, on="symbol", how="left")
 
     # 附加红利子因子: 股息率 = 每股股利_ttm / 收盘价 (无分红的股票为 null)
     dividend = _load_dividend()
@@ -490,7 +742,7 @@ def factor_rank(
     # 过滤后总数（未截断），供前端展示真实股票池大小；rows 仍按 limit 截断
     total = cross.height
 
-    style_names = [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE, DIVIDEND_STYLE]
+    style_names = ALL_STYLES
     cols = [
         "rank", "symbol", "name", "composite_score", "industry",
         "change_pct", "turnover_rate", "momentum_20d",
@@ -508,7 +760,7 @@ def factor_rank(
 @router.get("/presets")
 def list_presets():
     """返回所有权重方案（供前端下拉切换）。"""
-    return {"presets": WEIGHT_PRESETS, "default": DEFAULT_PRESET, "styles": [s for s, _ in STYLE_FACTORS] + [SENTIMENT_STYLE, DIVIDEND_STYLE]}
+    return {"presets": WEIGHT_PRESETS, "default": DEFAULT_PRESET, "styles": ALL_STYLES}
 
 
 @router.get("/industries")
@@ -751,23 +1003,26 @@ def factor_ic(
         })
         ic_ir_map[s] = ic_ir
 
-    # 建议权重：8 个可回测风格按 max(ic_ir, 0) 占比分配（占 1 - 舆情权重），舆情保持预设值
-    sent_w = _resolve_weights(preset).get(SENTIMENT_STYLE, 0.08)
+    # 建议权重：8 个可回测风格按 max(ic_ir, 0) 占比分配（占 1 - 快照风格权重合计），
+    # 6 个快照风格（无历史序列，不可回测）保持预设值。
+    preset_w = _resolve_weights(preset)
+    snap_total = sum(preset_w.get(s, 0.0) for s, _ in SNAPSHOT_STYLES)
     pos = {s: max(ic_ir_map.get(s, 0.0), 0.0) for s in styles}
     total = sum(pos.values())
     if total <= 1e-12:
         # 全为负/无有效 IC → 8 风格等权兜底
-        suggested = {s: round((1.0 - sent_w) / len(styles), 6) for s in styles}
+        suggested = {s: round((1.0 - snap_total) / len(styles), 6) for s in styles}
     else:
-        suggested = {s: round((1.0 - sent_w) * pos[s] / total, 6) for s in styles}
-    suggested[SENTIMENT_STYLE] = round(sent_w, 6)
+        suggested = {s: round((1.0 - snap_total) * pos[s] / total, 6) for s in styles}
+    for s, _ in SNAPSHOT_STYLES:
+        suggested[s] = round(preset_w.get(s, 0.0), 6)
 
     return {
         "days": int(ic.height),
         "factors": factors,
         "suggested_weights": suggested,
         "preset": preset or DEFAULT_PRESET,
-        "note": "舆情因子为快照数据、无历史序列，IC 记为 null，权重保持预设值；建议权重仅对 8 个可回测风格按正 IC_IR 归一化。",
+        "note": "快照因子(舆情/预期/资金/事件/筹码/红利)无历史序列，IC 记为 null，权重保持预设值；建议权重仅对 8 个可回测风格按正 IC_IR 归一化。",
     }
 
 
