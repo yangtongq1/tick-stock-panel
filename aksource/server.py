@@ -2017,6 +2017,87 @@ def dragon_tiger(
     return {"data": rows, "date": d, "board": board}
 
 
+@app.get("/dragon_tiger_org_net")
+def dragon_tiger_org_net(
+    date: str | None = None,
+    refresh: bool = False,
+) -> dict:
+    """龙虎榜机构净买入强度 (机构专用席位净买入 / 上榜成交额)。
+
+    返回扁平列表 [{symbol, org_net, amount, org_net_ratio}], 供 ext_data 落盘
+    timeseries (date_param=date 回补历史)。机构净买入 = Σ(机构席位对某股 buy-sell);
+    强度 = 机构净买入 / 该股上榜成交额 (board=all 的 amount), 反映机构参与度。
+    """
+    d = (date or "").strip()
+    if d:
+        s = re.sub(r"\D", "", d)
+        if len(s) == 8:
+            d = f"{s[0:4]}-{s[4:6]}-{s[6:8]}"
+        else:
+            return {"data": [], "error": "date 须为 YYYY-MM-DD"}
+    else:
+        d = _dt_today()
+
+    key = ("dt_org_net", d)
+    if not refresh:
+        with _DT_LOCK:
+            st = _DT_CACHE.get(key)
+            ttl = _DT_TTL_TODAY if d == _dt_today() else _DT_TTL_HISTORY
+            if st and time.time() - st["last_ok"] < ttl:
+                return {"data": st["rows"], "date": d}
+
+    try:
+        all_rows = _dt_stock_rows(d)
+        seat_rows = _dt_seat_rows(d)
+    except RuntimeError as e:
+        with _DT_LOCK:
+            stale = _DT_CACHE.get(key)
+        if stale:
+            return {"data": stale["rows"], "date": d, "stale": True}
+        return {"data": [], "error": str(e), "date": d}
+
+    # 机构专用席位净买入聚合 (席位 → 股票 buy-sell 求和)
+    org_net: dict[str, float] = {}
+    for s in seat_rows:
+        if not s.get("is_org"):
+            continue
+        for code, st in (s.get("stocks") or {}).items():
+            sym = st.get("thscode") or code
+            try:
+                org_net[sym] = org_net.get(sym, 0.0) + (
+                    float(st.get("buy") or 0) - float(st.get("sell") or 0)
+                )
+            except (TypeError, ValueError):
+                continue
+
+    # 上榜成交额 (board=all 的 amount) 作分母
+    amount: dict[str, float] = {}
+    for it in all_rows:
+        sym = it.get("thscode")
+        try:
+            amt = float(it.get("amount") or 0)
+        except (TypeError, ValueError):
+            amt = 0.0
+        if sym and amt > 0:
+            amount[sym] = amt
+
+    rows = [
+        {
+            "symbol": sym,
+            "org_net": round(net, 2),
+            "amount": round(amount.get(sym, 0.0), 2),
+            "org_net_ratio": round(net / amount[sym], 6) if amount.get(sym, 0.0) > 0 else 0.0,
+        }
+        for sym, net in org_net.items() if amount.get(sym, 0.0) > 0
+    ]
+
+    if rows:
+        with _DT_LOCK:
+            _DT_CACHE[key] = {"rows": rows, "last_ok": time.time()}
+    log.info("dragon_tiger_org_net %s: %d rows", d, len(rows))
+    return {"data": rows, "date": d}
+
+
 # ---------------------------------------------------------------------------
 # 两融明细 (东财 datacenter): 个股融资融券余额, T+1 日更
 # ---------------------------------------------------------------------------

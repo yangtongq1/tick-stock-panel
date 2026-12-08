@@ -57,14 +57,16 @@ _SEED_MARKER = ".builtin_presets_seeded"
 # v3 = 2026-11-19 资金流向 (ext_fund_flow / ext_fund_flow_board)。
 # v4 = 2026-11-23 外围行情 (ext_global: 指数/汇率/能源/贵金属/LME)。
 # v5 = 2026-12-04 舆情 (ext_hot_rank 人气榜 / ext_research_report 研报评级)。
+# v7 = 2026-12-08 龙虎榜机构净买入 (ext_dragon_tiger_org, timeseries 可回补历史)。
 _SEED_BATCH_MARKER = ".builtin_presets_batch"
-_SEED_BATCH_VERSION = 6
+_SEED_BATCH_VERSION = 7
 _SEED_BATCH_MEMBERS = {
     2: ("ext_zt_pool", "ext_zb_pool", "ext_dt_pool"),
     3: ("ext_fund_flow", "ext_fund_flow_board"),
     4: ("ext_global",),
     5: ("ext_hot_rank", "ext_research_report"),
     6: ("ext_guba_sentiment",),
+    7: ("ext_dragon_tiger_org",),
 }
 
 
@@ -467,11 +469,48 @@ def _guba_sentiment_preset() -> ExtConfig:
     )
 
 
+def _dragon_tiger_org_preset() -> ExtConfig:
+    """龙虎榜机构净买入强度 (东财 datacenter, 经本地 aksource 聚合) — timeseries 每日累积。
+
+    机构净买入 = 机构专用席位对某股 buy-sell 求和; 强度 = 机构净买入 / 上榜成交额。
+    接口支持 date 参数回补历史 (东财 datacenter 保留历史龙虎榜报表),
+    backfill_history 可按本地交易日逐日补齐, 立即形成历史序列跑 IC。
+    """
+    return ExtConfig(
+        id="ext_dragon_tiger_org",
+        label="龙虎榜机构净买入",
+        mode="timeseries",
+        fields=[
+            ExtField("symbol", "string", "标的代码"),
+            ExtField("code", "string", "代码"),
+            ExtField("org_net", "float", "机构净买入额 元"),
+            ExtField("amount", "float", "上榜成交额 元"),
+            ExtField("org_net_ratio", "float", "机构净买入强度 (净买入/成交额)"),
+        ],
+        description="龙虎榜机构专用席位净买入强度 (东财 datacenter, 经本地 aksource 聚合; 事件面因子)",
+        symbol_map={"type": "mapped", "col": "symbol"},
+        code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
+        pull=PullConfig(
+            url="http://127.0.0.1:3021/dragon_tiger_org_net",
+            method="GET",
+            response_path="data",
+            field_map={},
+            auth={"type": "none"},
+            timeout_seconds=60,
+            schedule_time="18:00",
+            schedule_trading_only=True,
+            date_param="date",
+            date_format="iso",
+            enabled=True,
+        ),
+    )
+
+
 def _presets() -> list[ExtConfig]:
     return [_concept_preset(), _industry_preset(), _fund_flow_preset(), _fund_flow_board_preset()] + [
         _zt_pool_preset(pool, cid, label, extra)
         for pool, cid, label, extra in _ZT_POOLS_DEF
-    ] + [_global_market_preset(), _hot_rank_preset(), _research_report_preset(), _guba_sentiment_preset()]
+    ] + [_global_market_preset(), _hot_rank_preset(), _research_report_preset(), _guba_sentiment_preset(), _dragon_tiger_org_preset()]
 
 
 def get_preset(config_id: str) -> ExtConfig | None:

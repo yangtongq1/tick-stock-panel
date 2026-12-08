@@ -81,7 +81,7 @@ DIVIDEND_FACTORS: list[tuple[str, bool]] = [
 ]
 
 # 全部快照风格（无历史序列，仅当日截面；by_date=True 时得分全 0）。
-# 顺序即展示顺序；统一走 _snapshot_score 做 z-score + clip ±3 + 缺失填 0。
+# 顺序即展示顺序；统一走 z-score + clip ±3 + 缺失填 0。
 SNAPSHOT_STYLES: list[tuple[str, list[tuple[str, bool]]]] = [
     (SENTIMENT_STYLE, SENTIMENT_FACTORS),
     (EXPECT_STYLE, EXPECT_FACTORS),
@@ -90,6 +90,11 @@ SNAPSHOT_STYLES: list[tuple[str, list[tuple[str, bool]]]] = [
     (CHIP_STYLE, CHIP_FACTORS),
     (DIVIDEND_STYLE, DIVIDEND_FACTORS),
 ]
+
+# 有历史序列、可回测的快照风格：事件因子已改 timeseries 落盘 (ext_dragon_tiger_org),
+# by_date=True 时与基础风格同口径按 date 分组 z-score, 可直接跑 IC/绩效。
+# 其余快照风格 (舆情/预期/资金/筹码/红利) 仍无历史序列, by_date=True 全 0。
+SERIES_SNAPSHOT_STYLES: frozenset[str] = frozenset({EVENT_STYLE})
 
 # 全部风格名（8 基础 + 6 快照），顺序即展示顺序。
 ALL_STYLES: list[str] = [s for s, _ in STYLE_FACTORS] + [s for s, _ in SNAPSHOT_STYLES]
@@ -487,55 +492,95 @@ _EVENT_TTL_S = 3600.0 * 6
 
 
 def _load_event(engine) -> pl.DataFrame:
-    """读龙虎榜机构席位, 返回 symbol -> dragon_tiger_org_net (机构净买入强度)。
+    """读龙虎榜机构净买入最新分区, 返回 symbol -> dragon_tiger_org_net。
 
-    机构净买入 = Σ(机构专用席位对该股的 buy - sell); 强度 = 机构净买入 / 上榜成交额。
-    数据经 aksource /dragon_tiger: board=org (席位→stocks 明细) 聚合净买入,
-    board=all (个股榜单) 提供 amount 成交额作分母。仅当日截面 (T 日盘后发布),
-    by_date=True 历史回测无数据 → 全 0。
+    数据来自 ext_dragon_tiger_org (timeseries, 每日 18:00 落盘, 可回补历史)。
+    org_net_ratio = 机构专用席位净买入 / 上榜成交额, 即机构净买入强度。
+    仅当日截面消费, 取最新分区; 历史回测用 _load_event_series 读全量序列。
     """
     import time as _time
     if not _EVENT_CACHE["df"].is_empty() and _time.time() - _EVENT_CACHE["last_ok"] < _EVENT_TTL_S:
         return _EVENT_CACHE["df"]
+    data_dir = _data_dir(engine)
+    if data_dir is None:
+        return pl.DataFrame()
+    base = data_dir / "ext_data" / "ext_dragon_tiger_org" / "timeseries"
+    if not base.exists():
+        return pl.DataFrame()
+    parts = sorted(base.glob("date=*/part.parquet"))
+    if not parts:
+        return pl.DataFrame()
     try:
-        import httpx
-        with httpx.Client(trust_env=False, timeout=120.0) as client:
-            org = client.get("http://127.0.0.1:3021/dragon_tiger", params={"board": "org"})
-            org.raise_for_status()
-            seats = (org.json() or {}).get("data") or []
-            allr = client.get("http://127.0.0.1:3021/dragon_tiger", params={"board": "all"})
-            allr.raise_for_status()
-            all_rows = (allr.json() or {}).get("data") or []
-        # 聚合机构席位 → 每只股票机构净买入 (buy - sell)
-        net: dict[str, float] = {}
-        for s in seats:
-            for code, st in (s.get("stocks") or {}).items():
-                sym = st.get("thscode") or code
-                try:
-                    net[sym] = net.get(sym, 0.0) + (float(st.get("buy") or 0) - float(st.get("sell") or 0))
-                except (TypeError, ValueError):
-                    continue
-        # 上榜成交额 (board=all 的 amount)
-        amt: dict[str, float] = {}
-        for it in all_rows:
-            sym = it.get("thscode")
-            try:
-                a = float(it.get("amount") or 0)
-            except (TypeError, ValueError):
-                a = 0.0
-            if sym and a > 0:
-                amt[sym] = a
-        rows = [
-            {"symbol": sym, "dragon_tiger_org_net": n / amt[sym]}
-            for sym, n in net.items() if amt.get(sym)
-        ]
-        out = pl.DataFrame(rows, schema={"symbol": pl.Utf8, "dragon_tiger_org_net": pl.Float64}) if rows else pl.DataFrame()
-        if not out.is_empty():
-            _EVENT_CACHE["df"] = out
-            _EVENT_CACHE["last_ok"] = _time.time()
-        return out
+        df = pl.read_parquet(parts[-1])
     except Exception:  # noqa: BLE001
         return _EVENT_CACHE["df"]
+    if "symbol" not in df.columns or "org_net_ratio" not in df.columns:
+        return pl.DataFrame()
+    out = df.select(
+        [
+            pl.col("symbol"),
+            pl.col("org_net_ratio").cast(pl.Float64).alias("dragon_tiger_org_net"),
+        ]
+    ).unique(subset=["symbol"], keep="last")
+    if not out.is_empty():
+        _EVENT_CACHE["df"] = out
+        _EVENT_CACHE["last_ok"] = _time.time()
+    return out
+
+
+def _load_event_series(engine) -> pl.DataFrame:
+    """读 ext_dragon_tiger_org 全部分区, 返回 symbol×date → dragon_tiger_org_net。
+
+    机构净买入强度 = org_net_ratio。用于 by_date=True 历史回测 (龙虎榜按日发布,
+    已回补历史)。date 由分区目录 date=YYYY-MM-DD 解析, 与因子面板 date 对齐。
+    """
+    import datetime as _dt
+
+    data_dir = _data_dir(engine)
+    if data_dir is None:
+        return pl.DataFrame()
+    base = data_dir / "ext_data" / "ext_dragon_tiger_org" / "timeseries"
+    if not base.exists():
+        return pl.DataFrame()
+    frames: list[pl.DataFrame] = []
+    for part in sorted(base.glob("date=*/part.parquet")):
+        d = part.parent.name.removeprefix("date=")
+        try:
+            dobj = _dt.date.fromisoformat(d)
+            df = pl.read_parquet(part)
+        except Exception:  # noqa: BLE001
+            continue
+        if "symbol" not in df.columns or "org_net_ratio" not in df.columns:
+            continue
+        df = (
+            df.select(
+                [
+                    pl.col("symbol"),
+                    pl.col("org_net_ratio").cast(pl.Float64).alias("dragon_tiger_org_net"),
+                ]
+            )
+            .unique(subset=["symbol"], keep="last")
+            .with_columns(pl.lit(dobj).cast(pl.Date).alias("date"))
+        )
+        frames.append(df)
+    if not frames:
+        return pl.DataFrame()
+    return pl.concat(frames)
+
+
+def _join_event_series(engine, panel: pl.DataFrame) -> pl.DataFrame:
+    """把龙虎榜机构净买入序列 (symbol×date) 左连接到历史因子面板, 供 by_date 回测。
+
+    面板已含 symbol/date 列; 未进龙虎榜的股票为 null, 由 _compute_scores 填 0 中性。
+    防御性对齐 date 类型 (面板 date 可能是 Date 或 Datetime)。
+    """
+    ev = _load_event_series(engine)
+    if ev.is_empty() or "date" not in panel.columns:
+        return panel
+    pdate_dtype = panel.schema.get("date")
+    if pdate_dtype is not None and ev.schema.get("date") != pdate_dtype:
+        ev = ev.with_columns(pl.col("date").cast(pdate_dtype))
+    return panel.join(ev, on=["symbol", "date"], how="left")
 
 
 _HOLDER_CACHE: dict = {"rows": [], "last_ok": 0.0}
@@ -602,23 +647,38 @@ def _compute_scores(
         df = df.with_columns(pl.mean_horizontal([pl.col(f"_z_{f}") for f in factors]).alias(scol))
         df = df.with_columns(pl.when(pl.col(scol).is_null()).then(0.0).otherwise(pl.col(scol)).alias(scol))
 
-    # 快照风格得分 (舆情/预期/资金/事件/筹码/红利, 无历史序列仅当日截面;
-    # by_date 历史回测无数据 → 全 0)。z-score 后 clip ±3 防极端值主导,
+    # 快照风格得分 (舆情/预期/资金/事件/筹码/红利)。分两类:
+    # 1) 有历史序列 (事件, 见 SERIES_SNAPSHOT_STYLES): 与基础风格同口径 z-score,
+    #    by_date=True 按 date 分组截面 (可回测), by_date=False 全表截面。
+    # 2) 无历史序列: 仅当日截面 z-score + clip ±3, by_date=True 历史回测 → 全 0。
     # 缺失 (未进榜/无研报/无资金流/无龙虎榜/无户数/无分红) 填 0 中性, 不扰动无数据股票。
     snap_z_cols: list[str] = []
     for style, factors in SNAPSHOT_STYLES:
         scol = f"_score_{style}"
-        if by_date:
-            df = df.with_columns(pl.lit(0.0).alias(scol))
-            continue
         style_z_cols: list[str] = []
         for col, rev in factors:
             if col not in df.columns:
                 continue
             z = f"_z_snap_{col}"
-            df = df.with_columns(
-                ((pl.col(col) - pl.col(col).mean()) / pl.col(col).std()).fill_nan(0.0).clip(-3.0, 3.0).alias(z)
-            )
+            if style in SERIES_SNAPSHOT_STYLES:
+                # 有历史序列: z-score 后缺失 (未进榜) 填 0 中性
+                if by_date:
+                    expr = (
+                        (pl.col(col) - pl.col(col).mean().over("date"))
+                        / pl.col(col).std().over("date")
+                    ).fill_nan(0.0).fill_null(0.0)
+                else:
+                    expr = (
+                        (pl.col(col) - pl.col(col).mean()) / pl.col(col).std()
+                    ).fill_nan(0.0).fill_null(0.0)
+                df = df.with_columns(expr.clip(-3.0, 3.0).alias(z))
+            else:
+                if by_date:
+                    # 无历史序列, by_date 下全 0 (不产出该风格 z 列)
+                    continue
+                df = df.with_columns(
+                    ((pl.col(col) - pl.col(col).mean()) / pl.col(col).std()).fill_nan(0.0).clip(-3.0, 3.0).alias(z)
+                )
             if rev:
                 df = df.with_columns((-pl.col(z)).alias(z))
             style_z_cols.append(z)
@@ -833,8 +893,9 @@ def factor_performance(
         (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
     )
 
-    # 60 日滚动 Beta + 截面 z-score + 风格加权（按 date 分组）
+    # 60 日滚动 Beta + 附事件序列 + 截面 z-score + 风格加权（按 date 分组）
     panel = _add_beta_60d(panel)
+    panel = _join_event_series(_get_engine(request), panel)
     panel = _compute_scores(panel, weights, by_date=True)
 
     # 原始因子列在 z-score 之后不再需要，只留排名/聚合所需列（纯裁剪，结果逐位不变，
@@ -912,8 +973,9 @@ def factor_performance(
 def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl.DataFrame, list[str], dict[str, float]]:
     """构建逐日截面 IC 面板：返回 (ic, styles, weights)。
 
-    ic 列为 date + 各风格因子当日截面 Pearson IC。舆情因子来自快照表（无历史序列），
-    by_date 下恒 0 → 其 IC 不在 styles 内（styles 仅含 STYLE_FACTORS 的 8 个可回测因子）。
+    ic 列为 date + 各风格因子当日截面 Pearson IC。可回测风格 = 8 基础风格 + 事件
+    (事件因子已改 timeseries 落盘, 可回测)。其余快照风格 (舆情/预期/资金/筹码/红利)
+    无历史序列, by_date 下恒 0 → 不在 styles 内。
     """
     from app.api.backtest import _get_engine
     from app.backtest.factor import FactorBacktestService, FactorBatchConfig
@@ -928,7 +990,8 @@ def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl
     svc = FactorBacktestService(_get_engine(request))
     panel = svc._load_factor_panel(config, names, warmup_bars=60)
 
-    styles = [s for s, _ in STYLE_FACTORS]
+    # 可回测风格: 8 基础 + 事件 (其余快照风格无历史序列, 不在 IC 表内)
+    styles = [s for s, _ in STYLE_FACTORS] + [EVENT_STYLE]
     if panel.is_empty() or "close" not in panel.columns:
         return pl.DataFrame(), styles, _resolve_weights(preset)
 
@@ -936,7 +999,8 @@ def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl
         (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
     )
     panel = _add_beta_60d(panel)
-    # by_date=True 会产出各风格 _score_{style}；舆情因子历史无数据 → 恒 0
+    # by_date=True 会产出各风格 _score_{style}; 事件因子历史已落盘 → 参与回测
+    panel = _join_event_series(_get_engine(request), panel)
     panel = _compute_scores(panel, _resolve_weights(preset), by_date=True)
 
     # 保留 _score_{style} 与 next_ret，按日期算截面 Pearson IC
@@ -971,7 +1035,8 @@ def factor_ic(
       ic_std  = IC 标准差
       ic_ir   = ic_mean / ic_std（信息比率，衡量因子稳定性）
       ic_pos  = IC > 0 的交易日占比
-    舆情因子来自快照表（无历史序列），by_date 下恒 0 → 无法回测，IC 记为 null、权重保持预设值。
+    事件因子 (龙虎榜机构净买入) 已落盘历史序列, 纳入 IC 回测; 其余快照因子 (舆情/预期/资金/筹码/红利)
+    无历史序列, by_date 下恒 0 → 无法回测, IC 记为 null、权重保持预设值。
     """
     import numpy as np
 
@@ -1003,18 +1068,20 @@ def factor_ic(
         })
         ic_ir_map[s] = ic_ir
 
-    # 建议权重：8 个可回测风格按 max(ic_ir, 0) 占比分配（占 1 - 快照风格权重合计），
-    # 6 个快照风格（无历史序列，不可回测）保持预设值。
+    # 建议权重：可回测风格 (8 基础 + 事件) 按 max(ic_ir, 0) 占比分配
+    # (占 1 - 其余快照风格权重合计)；其余快照风格 (舆情/预期/资金/筹码/红利,
+    # 无历史序列, 不可回测) 保持预设值。
     preset_w = _resolve_weights(preset)
-    snap_total = sum(preset_w.get(s, 0.0) for s, _ in SNAPSHOT_STYLES)
+    snapshot_no_series = [s for s, _ in SNAPSHOT_STYLES if s != EVENT_STYLE]
+    snap_total = sum(preset_w.get(s, 0.0) for s in snapshot_no_series)
     pos = {s: max(ic_ir_map.get(s, 0.0), 0.0) for s in styles}
     total = sum(pos.values())
     if total <= 1e-12:
-        # 全为负/无有效 IC → 8 风格等权兜底
+        # 全为负/无有效 IC → 可回测风格等权兜底
         suggested = {s: round((1.0 - snap_total) / len(styles), 6) for s in styles}
     else:
         suggested = {s: round((1.0 - snap_total) * pos[s] / total, 6) for s in styles}
-    for s, _ in SNAPSHOT_STYLES:
+    for s in snapshot_no_series:
         suggested[s] = round(preset_w.get(s, 0.0), 6)
 
     return {
@@ -1022,7 +1089,7 @@ def factor_ic(
         "factors": factors,
         "suggested_weights": suggested,
         "preset": preset or DEFAULT_PRESET,
-        "note": "快照因子(舆情/预期/资金/事件/筹码/红利)无历史序列，IC 记为 null，权重保持预设值；建议权重仅对 8 个可回测风格按正 IC_IR 归一化。",
+        "note": "事件因子(龙虎榜机构净买入)已落盘为历史序列, 纳入 IC 回测与建议权重; 其余快照因子(舆情/预期/资金/筹码/红利)无历史序列, 权重保持预设值。",
     }
 
 
@@ -1120,7 +1187,7 @@ def factor_ic_rolling(
         "periods": periods,
         "summary": summary,
         "preset": preset or DEFAULT_PRESET,
-        "note": "pos_ratio=方向一致性(ic_mean>0段占比)、hit_ratio=命中稳定性(段内ic_pos>0.5段占比)，两者都高才视为稳定信号；舆情因子为快照数据、无历史序列，不在本表内。",
+        "note": "pos_ratio=方向一致性(ic_mean>0段占比)、hit_ratio=命中稳定性(段内ic_pos>0.5段占比)，两者都高才视为稳定信号；事件因子(龙虎榜机构净买入)已落盘历史序列、纳入本表，其余快照因子(舆情/预期/资金/筹码/红利)无历史序列、不在本表内。",
     }
 
 
@@ -1163,6 +1230,7 @@ def _load_live_panel(request: Request, days: int, preset: str | None) -> pl.Data
         return panel
 
     panel = _add_beta_60d(panel)
+    panel = _join_event_series(_get_engine(request), panel)
     panel = _compute_scores(panel, _resolve_weights(preset), by_date=True)
 
     # 过滤北交所 / ST / 退市 (当前快照口径; 北交所前缀稳定, ST/退市状态变化慢, 回放可接受)
