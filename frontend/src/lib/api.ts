@@ -380,6 +380,20 @@ export interface FactorRankRow {
   _score_红利: number | null
 }
 
+export interface FactorRankLegMetrics {
+  annual_return: number
+  total_return: number
+  max_drawdown: number
+  sharpe: number
+  alpha_annual: number
+  beta: number
+}
+
+export interface FactorRankLeg {
+  nav: { date: string; value: number }[]
+  metrics: FactorRankLegMetrics
+}
+
 export interface FactorRankPerformance {
   nav: { date: string; value: number }[]
   benchmark: { date: string; value: number }[]
@@ -392,6 +406,8 @@ export interface FactorRankPerformance {
     max_drawdown: number
     days: number
   }
+  long: FactorRankLeg
+  short: FactorRankLeg
   weights: Record<string, number>
   preset: string
 }

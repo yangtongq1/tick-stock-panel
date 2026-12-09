@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { RefreshCw, Filter, Play, Rocket } from 'lucide-react'
 import * as echarts from 'echarts'
-import { api, type FactorRankRow, type FactorRankPerformance, type FactorRankICRolling, type FactorRankLiveReplayResult, type FactorRankLiveHedged, type FactorRankLiveTimeline } from '@/lib/api'
+import { api, type FactorRankRow, type FactorRankICRolling, type FactorRankLiveReplayResult, type FactorRankLiveHedged, type FactorRankLiveTimeline } from '@/lib/api'
 import { PageHeader } from '@/components/PageHeader'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { useChartTheme } from '@/lib/theme'
@@ -49,12 +49,12 @@ const STYLE_LABELS: { key: keyof Pick<FactorRankRow, '_score_动量' | '_score_�
   { key: '_score_红利', label: '红利' },
 ]
 
-function NavChart({ data }: { data: FactorRankPerformance }) {
+function NavChart({ nav, benchmark, name }: { nav: { date: string; value: number }[]; benchmark: { date: string; value: number }[]; name: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const t = useChartTheme()
 
   useEffect(() => {
-    if (!ref.current || !data.nav.length) return
+    if (!ref.current || !nav.length) return
     const chart = echarts.init(ref.current)
     chart.setOption({
       backgroundColor: 'transparent',
@@ -63,7 +63,7 @@ function NavChart({ data }: { data: FactorRankPerformance }) {
       tooltip: { trigger: 'axis' },
       xAxis: {
         type: 'category',
-        data: data.nav.map(p => p.date.slice(5)),
+        data: nav.map(p => p.date.slice(5)),
         axisLine: { lineStyle: { color: t.grid } },
         axisLabel: { color: t.text, fontSize: 10 },
       },
@@ -75,9 +75,9 @@ function NavChart({ data }: { data: FactorRankPerformance }) {
       },
       series: [
         {
-          name: '多空中性',
+          name,
           type: 'line',
-          data: data.nav.map(p => p.value),
+          data: nav.map(p => p.value),
           showSymbol: false,
           lineStyle: { width: 2, color: '#ef4444' },
           itemStyle: { color: '#ef4444' },
@@ -86,7 +86,7 @@ function NavChart({ data }: { data: FactorRankPerformance }) {
         {
           name: '市场基准',
           type: 'line',
-          data: data.benchmark.map(p => p.value),
+          data: benchmark.map(p => p.value),
           showSymbol: false,
           lineStyle: { width: 1.5, color: t.text, type: 'dashed' },
           itemStyle: { color: t.text },
@@ -99,7 +99,7 @@ function NavChart({ data }: { data: FactorRankPerformance }) {
       window.removeEventListener('resize', onResize)
       chart.dispose()
     }
-  }, [data, t])
+  }, [nav, benchmark, name, t])
 
   return <div ref={ref} className="h-56 w-full" />
 }
@@ -847,6 +847,7 @@ export function FactorRank() {
   const [conceptOpen, setConceptOpen] = useState(false)
   const [limit, setLimit] = useState(100)
   const [preset, setPreset] = useState<string>('')
+  const [perfMode, setPerfMode] = useState<'long' | 'short' | 'ls'>('long')
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const [previewName, setPreviewName] = useState<string>('')
 
@@ -893,6 +894,9 @@ export function FactorRank() {
   }, [conceptsData, conceptQuery])
   const rows = data?.rows ?? []
   const m = perf?.metrics
+  const perfLeg = perfMode === 'long' ? perf?.long : perfMode === 'short' ? perf?.short : null
+  const perfMetrics = perfLeg ? perfLeg.metrics : perf?.metrics
+  const perfNav = perfLeg ? perfLeg.nav : perf?.nav
 
   return (
     <div className="flex min-h-full flex-col gap-4 p-4 md:p-6">
@@ -917,27 +921,54 @@ export function FactorRank() {
       {m && m.days > 0 && (
         <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
           {/* 指标卡片 */}
-          <div className="grid grid-cols-2 gap-2">
-            {[
-              { label: 'Alpha(年化超额)', value: fmtPct(m.alpha_annual * 100), color: pctColor(m.alpha_annual) },
-              { label: 'Beta(市场敞口)', value: m.beta.toFixed(2), color: 'text-foreground' },
-              { label: 'Sharpe(夏普)', value: m.sharpe.toFixed(2), color: scoreColor(m.sharpe) },
-              { label: '年化收益', value: fmtPct(m.annual_return * 100), color: pctColor(m.annual_return) },
-              { label: '累计收益', value: fmtPct(m.total_return * 100), color: pctColor(m.total_return) },
-              { label: '最大回撤', value: fmtPct(m.max_drawdown * 100), color: pctColor(m.max_drawdown) },
-            ].map(c => (
-              <div key={c.label} className="rounded-lg border border-border bg-base p-3">
-                <div className="text-[10px] text-muted">{c.label}</div>
-                <div className={cn('mt-1 font-mono text-base font-medium', c.color)}>{c.value}</div>
-              </div>
-            ))}
+          <div className="flex flex-col gap-2">
+            {/* 多空口径切换 */}
+            <div className="flex rounded-md border border-border bg-base p-0.5 text-[11px]">
+              {([
+                ['long', '纯多头'],
+                ['short', '空头(理论)'],
+                ['ls', '多空价差'],
+              ] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  onClick={() => setPerfMode(k)}
+                  className={cn(
+                    'flex-1 rounded px-1 py-0.5 text-center transition-colors',
+                    perfMode === k ? 'bg-primary text-primary-foreground' : 'text-muted hover:text-foreground',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {perfMetrics ? [
+                { label: perfMode === 'ls' ? 'Alpha(年化超额)' : '年化超额(对基准)', value: fmtPct(perfMetrics.alpha_annual * 100), color: pctColor(perfMetrics.alpha_annual) },
+                { label: 'Beta(市场敞口)', value: perfMetrics.beta.toFixed(2), color: 'text-foreground' },
+                { label: 'Sharpe(夏普)', value: perfMetrics.sharpe.toFixed(2), color: scoreColor(perfMetrics.sharpe) },
+                { label: '年化收益', value: fmtPct(perfMetrics.annual_return * 100), color: pctColor(perfMetrics.annual_return) },
+                { label: '累计收益', value: fmtPct(perfMetrics.total_return * 100), color: pctColor(perfMetrics.total_return) },
+                { label: '最大回撤', value: fmtPct(perfMetrics.max_drawdown * 100), color: pctColor(perfMetrics.max_drawdown) },
+              ].map(c => (
+                <div key={c.label} className="rounded-lg border border-border bg-base p-3">
+                  <div className="text-[10px] text-muted">{c.label}</div>
+                  <div className={cn('mt-1 font-mono text-base font-medium', c.color)}>{c.value}</div>
+                </div>
+              )) : null}
+            </div>
           </div>
           {/* 净值曲线 */}
           <div className="rounded-lg border border-border bg-base p-3">
             <div className="mb-2 text-xs text-secondary">
-              多空市场中性净值（做多 top 10% / 做空 bottom 10%，T日选股 T+1持有，近 {m.days} 交易日）
+              {perfMode === 'long' && `纯多头净值（做多 top 10%，T日选股 T+1持有，近 ${m.days} 交易日）`}
+              {perfMode === 'short' && `纯空头净值（做空 bottom 10%，融券理论口径，近 ${m.days} 交易日）`}
+              {perfMode === 'ls' && `多空价差净值（做多 top 10% − 做空 bottom 10%，近 ${m.days} 交易日）`}
             </div>
-            <NavChart data={perf!} />
+            <NavChart
+              nav={perfNav ?? []}
+              benchmark={perf?.benchmark ?? []}
+              name={perfMode === 'long' ? '纯多头' : perfMode === 'short' ? '纯空头' : '多空价差'}
+            />
           </div>
         </div>
       )}

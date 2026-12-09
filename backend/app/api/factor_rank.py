@@ -894,10 +894,14 @@ def factor_performance(
     long_pct: float = Query(default=0.10, ge=0.05, le=0.50, description="做多/做空比例"),
     preset: str | None = Query(default=None, description="权重方案（见 /presets）"),
 ):
-    """多空市场中性组合绩效: Alpha(超额)/Beta(市场敞口)/Sharpe(夏普) + 净值曲线。
+    """组合绩效（多空分开）: 纯多头 / 纯空头 / 多空价差 三组净值 + 指标。
 
-    每日按综合分截面排序, 做多 top long_pct%、做空 bottom long_pct%(市场中性,
-    对冲掉大盘 Beta), T 日选股持有 T+1 日收益。基准 = 全市场等权日收益。
+    每日按综合分截面排序, 做多 top long_pct%、做空 bottom long_pct%。
+    返回三档口径:
+      - long:   纯多头 (做多 top, A 股可直接实现)
+      - short:  纯空头 (做空 bottom, 融券理论口径)
+      - metrics/nav: 多空价差 (市场中性 alpha, 做多 top − 做空 bottom)
+    T 日选股持有 T+1 日收益。基准 = 全市场等权日收益。
     """
     from app.api.backtest import _get_engine
     from app.backtest.factor import FactorBacktestService, FactorBatchConfig
@@ -966,10 +970,21 @@ def factor_performance(
 
     ls = daily["ls_ret"].to_numpy()
     mkt = daily["mkt_ret"].to_numpy()
+    long_arr = daily["long_ret"].to_numpy()
+    short_arr = daily["short_ret"].to_numpy()  # bottom 组合的实际日收益（做空收益 = -short_arr）
     dates = daily["date"].to_list()
 
+    # 多空价差（市场中性）：做多 top / 做空 bottom
     nav = np.cumprod(1.0 + ls)
     nav_norm = nav / nav[0]
+
+    # 纯多头（A 股可直接实现）：做多 top long_pct%
+    nav_long = np.cumprod(1.0 + long_arr)
+    nav_long_norm = nav_long / nav_long[0]
+
+    # 纯空头（理论，融券门槛高）：做空 bottom long_pct%
+    nav_short = np.cumprod(1.0 - short_arr)
+    nav_short_norm = nav_short / nav_short[0]
 
     # Alpha / Beta (CAPM: ls = alpha + beta * mkt + eps)
     mkt_var = float(np.var(mkt, ddof=1))
@@ -993,12 +1008,42 @@ def factor_performance(
         "days": int(daily.height),
     }
 
+    # 单腿（多头 / 空头）绩效：相对全市场等权基准的 alpha/beta + 绝对收益指标
+    def _leg_metrics(leg_nav: np.ndarray, leg_ret: np.ndarray) -> dict:
+        leg_std = float(np.std(leg_ret, ddof=1))
+        leg_sharpe = float(np.mean(leg_ret) / leg_std * np.sqrt(252.0)) if leg_std > 1e-12 else 0.0
+        leg_beta = float(np.cov(leg_ret, mkt, ddof=1)[0, 1] / mkt_var) if mkt_var > 1e-12 else 0.0
+        leg_alpha = float((np.mean(leg_ret) - leg_beta * np.mean(mkt)) * 252.0)
+        leg_peak = np.maximum.accumulate(leg_nav)
+        leg_mdd = float(np.min((leg_nav - leg_peak) / leg_peak))
+        return {
+            "annual_return": round(float(np.mean(leg_ret) * 252.0), 4),
+            "total_return": round(float(leg_nav[-1] - 1.0), 4),
+            "max_drawdown": round(leg_mdd, 4),
+            "sharpe": round(leg_sharpe, 4),
+            "alpha_annual": round(leg_alpha, 4),
+            "beta": round(leg_beta, 4),
+        }
+
+    long_metrics = _leg_metrics(nav_long, long_arr)
+    short_metrics = _leg_metrics(nav_short, -short_arr)
+
     nav_series = [{"date": str(d), "value": round(float(v), 4)} for d, v in zip(dates, nav_norm)]
+    long_nav_series = [{"date": str(d), "value": round(float(v), 4)} for d, v in zip(dates, nav_long_norm)]
+    short_nav_series = [{"date": str(d), "value": round(float(v), 4)} for d, v in zip(dates, nav_short_norm)]
     bench = np.cumprod(1.0 + mkt)
     bench_norm = bench / bench[0]
     benchmark = [{"date": str(d), "value": round(float(v), 4)} for d, v in zip(dates, bench_norm)]
 
-    return {"nav": nav_series, "benchmark": benchmark, "metrics": metrics, "weights": weights, "preset": preset or DEFAULT_PRESET}
+    return {
+        "nav": nav_series,
+        "benchmark": benchmark,
+        "metrics": metrics,
+        "long": {"nav": long_nav_series, "metrics": long_metrics},
+        "short": {"nav": short_nav_series, "metrics": short_metrics},
+        "weights": weights,
+        "preset": preset or DEFAULT_PRESET,
+    }
 
 
 def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl.DataFrame, list[str], dict[str, float]]:
