@@ -534,6 +534,25 @@ function LiveAccountDetail({ account }: { account: string }) {
   const fills: PaperFill[] = tradesData?.fills ?? []
   const pending: PaperOrder[] = (ordersData?.orders ?? []).filter(o => o.status === 'pending')
 
+  const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
+
+  const allSymbols = useMemo(() => {
+    const s = new Set<string>()
+    holdings.forEach(h => s.add(h.symbol))
+    pending.forEach(o => s.add(o.symbol))
+    fills.forEach(f => f.symbol && s.add(f.symbol))
+    return [...s].sort()
+  }, [holdings, pending, fills])
+
+  const { data: namesData } = useQuery({
+    queryKey: ['factor-rank-live-names', account, allSymbols.join(',')],
+    queryFn: () => api.instrumentNames(allSymbols),
+    enabled: allSymbols.length > 0,
+    staleTime: 60 * 1000,
+  })
+  const names: Record<string, string> = namesData?.names ?? {}
+  const symName = (symbol: string) => names[symbol] ?? ''
+
   return (
     <div className="mt-3 space-y-3 border-t border-border/50 pt-3">
       {/* 概览 */}
@@ -565,7 +584,16 @@ function LiveAccountDetail({ account }: { account: string }) {
                 {pending.map(o => (
                   <tr key={o.id} className="border-b border-border/50">
                     <td className={cn('px-2 py-1 font-medium', o.side === 'buy' ? 'text-red-500' : 'text-emerald-500')}>{o.side === 'buy' ? '买入' : '卖出'}</td>
-                    <td className="px-2 py-1 font-mono">{o.symbol}</td>
+                    <td className="px-2 py-1">
+                      <button
+                        onClick={() => setPreviewSymbol(o.symbol)}
+                        className="group inline-flex items-center gap-1.5 text-left"
+                        title="点击查看行情"
+                      >
+                        <span className="font-mono text-accent group-hover:underline">{o.symbol}</span>
+                        {symName(o.symbol) && <span className="text-muted">{symName(o.symbol)}</span>}
+                      </button>
+                    </td>
                     <td className="px-2 py-1 text-right font-mono">{o.qty.toLocaleString()}</td>
                     <td className="px-2 py-1">{o.order_type === 'next_open' ? '次日开盘' : o.order_type}</td>
                     <td className="px-2 py-1 font-mono text-muted">{o.created_at.slice(0, 16).replace('T', ' ')}</td>
@@ -596,7 +624,16 @@ function LiveAccountDetail({ account }: { account: string }) {
               <tbody>
                 {holdings.map(h => (
                   <tr key={h.symbol} className="border-b border-border/50">
-                    <td className="px-2 py-1 font-mono">{h.symbol}</td>
+                    <td className="px-2 py-1">
+                      <button
+                        onClick={() => setPreviewSymbol(h.symbol)}
+                        className="group inline-flex items-center gap-1.5 text-left"
+                        title="点击查看行情"
+                      >
+                        <span className="font-mono text-accent group-hover:underline">{h.symbol}</span>
+                        {symName(h.symbol) && <span className="text-muted">{symName(h.symbol)}</span>}
+                      </button>
+                    </td>
                     <td className="px-2 py-1 text-right font-mono">{h.qty.toLocaleString()}</td>
                     <td className="px-2 py-1 text-right font-mono">{h.avg_cost.toFixed(2)}</td>
                     <td className="px-2 py-1 text-right font-mono">{h.last_price.toFixed(2)}</td>
@@ -634,7 +671,16 @@ function LiveAccountDetail({ account }: { account: string }) {
                     <td className={cn('px-2 py-1 font-medium', f.side === 'buy' ? 'text-red-500' : f.side === 'sell' ? 'text-emerald-500' : 'text-muted')}>
                       {f.side === 'buy' ? '买入' : f.side === 'sell' ? '卖出' : f.side}
                     </td>
-                    <td className="px-2 py-1 font-mono">{f.symbol}</td>
+                    <td className="px-2 py-1">
+                      <button
+                        onClick={() => setPreviewSymbol(f.symbol)}
+                        className="group inline-flex items-center gap-1.5 text-left"
+                        title="点击查看行情"
+                      >
+                        <span className="font-mono text-accent group-hover:underline">{f.symbol}</span>
+                        {symName(f.symbol) && <span className="text-muted">{symName(f.symbol)}</span>}
+                      </button>
+                    </td>
                     <td className="px-2 py-1 text-right font-mono">{f.qty?.toLocaleString() ?? '--'}</td>
                     <td className="px-2 py-1 text-right font-mono">{f.price != null ? f.price.toFixed(2) : '--'}</td>
                   </tr>
@@ -646,6 +692,12 @@ function LiveAccountDetail({ account }: { account: string }) {
           <div className="text-[11px] text-muted">暂无成交记录</div>
         )}
       </div>
+
+      <StockPreviewDialog
+        symbol={previewSymbol}
+        name={previewSymbol ? symName(previewSymbol) : ''}
+        onClose={() => setPreviewSymbol(null)}
+      />
     </div>
   )
 }
