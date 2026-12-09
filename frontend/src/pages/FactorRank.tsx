@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { RefreshCw, Filter, Play, Rocket } from 'lucide-react'
 import * as echarts from 'echarts'
-import { api, type FactorRankRow, type FactorRankICRolling, type FactorRankLiveReplayResult, type FactorRankLiveHedged, type FactorRankLiveTimeline } from '@/lib/api'
+import { api, type FactorRankRow, type FactorRankICRolling, type FactorRankLiveReplayResult, type FactorRankLiveHedged, type FactorRankLiveTimeline, type PaperHolding, type PaperFill, type PaperOrder } from '@/lib/api'
 import { PageHeader } from '@/components/PageHeader'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { useChartTheme } from '@/lib/theme'
@@ -510,6 +510,145 @@ function LiveChart({ results, mode = 'long' }: { results: FactorRankLiveReplayRe
   return <div ref={ref} className="h-64 w-full" />
 }
 
+function LiveAccountDetail({ account }: { account: string }) {
+  const { data: ov } = useQuery({
+    queryKey: ['factor-rank-live-overview', account],
+    queryFn: () => api.paperOverview(account),
+    staleTime: 15 * 1000,
+    refetchInterval: 30 * 1000,
+  })
+  const { data: tradesData } = useQuery({
+    queryKey: ['factor-rank-live-trades', account],
+    queryFn: () => api.paperTrades(account),
+    staleTime: 15 * 1000,
+    refetchInterval: 30 * 1000,
+  })
+  const { data: ordersData } = useQuery({
+    queryKey: ['factor-rank-live-orders', account],
+    queryFn: () => api.paperOrders(undefined, account),
+    staleTime: 15 * 1000,
+    refetchInterval: 30 * 1000,
+  })
+
+  const holdings: PaperHolding[] = ov?.holdings ?? []
+  const fills: PaperFill[] = tradesData?.fills ?? []
+  const pending: PaperOrder[] = (ordersData?.orders ?? []).filter(o => o.status === 'pending')
+
+  return (
+    <div className="mt-3 space-y-3 border-t border-border/50 pt-3">
+      {/* 概览 */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
+        <span className="font-mono text-secondary">{account}</span>
+        <span>现金 <span className="font-mono text-foreground">{ov?.cash != null ? ov.cash.toLocaleString() : '--'}</span></span>
+        <span>市值 <span className="font-mono text-foreground">{ov?.market_value != null ? ov.market_value.toLocaleString() : '--'}</span></span>
+        <span>总资产 <span className="font-mono text-foreground">{ov?.total != null ? ov.total.toLocaleString() : '--'}</span></span>
+        <span>待成交 <span className={cn('font-mono', pending.length ? 'text-amber-500' : 'text-foreground')}>{pending.length} 笔</span></span>
+      </div>
+
+      {/* 待成交订单 */}
+      {pending.length > 0 && (
+        <div>
+          <div className="mb-1 text-[10px] text-muted">待成交订单（{pending.length}）</div>
+          <div className="max-h-40 overflow-y-auto">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="border-b border-border text-left text-[10px] text-muted">
+                  <th className="px-2 py-1 font-normal">方向</th>
+                  <th className="px-2 py-1 font-normal">代码</th>
+                  <th className="px-2 py-1 text-right font-normal">数量</th>
+                  <th className="px-2 py-1 font-normal">类型</th>
+                  <th className="px-2 py-1 font-normal">下单时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pending.map(o => (
+                  <tr key={o.id} className="border-b border-border/50">
+                    <td className={cn('px-2 py-1 font-medium', o.side === 'buy' ? 'text-red-500' : 'text-emerald-500')}>{o.side === 'buy' ? '买入' : '卖出'}</td>
+                    <td className="px-2 py-1 font-mono">{o.symbol}</td>
+                    <td className="px-2 py-1 text-right font-mono">{o.qty.toLocaleString()}</td>
+                    <td className="px-2 py-1">{o.order_type === 'next_open' ? '次日开盘' : o.order_type}</td>
+                    <td className="px-2 py-1 font-mono text-muted">{o.created_at.slice(0, 16).replace('T', ' ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 当前持仓 */}
+      <div>
+        <div className="mb-1 text-[10px] text-muted">当前持仓（{holdings.length}）</div>
+        {holdings.length > 0 ? (
+          <div className="max-h-48 overflow-y-auto">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="border-b border-border text-left text-[10px] text-muted">
+                  <th className="px-2 py-1 font-normal">代码</th>
+                  <th className="px-2 py-1 text-right font-normal">数量</th>
+                  <th className="px-2 py-1 text-right font-normal">成本</th>
+                  <th className="px-2 py-1 text-right font-normal">现价</th>
+                  <th className="px-2 py-1 text-right font-normal">市值</th>
+                  <th className="px-2 py-1 text-right font-normal">盈亏</th>
+                </tr>
+              </thead>
+              <tbody>
+                {holdings.map(h => (
+                  <tr key={h.symbol} className="border-b border-border/50">
+                    <td className="px-2 py-1 font-mono">{h.symbol}</td>
+                    <td className="px-2 py-1 text-right font-mono">{h.qty.toLocaleString()}</td>
+                    <td className="px-2 py-1 text-right font-mono">{h.avg_cost.toFixed(2)}</td>
+                    <td className="px-2 py-1 text-right font-mono">{h.last_price.toFixed(2)}</td>
+                    <td className="px-2 py-1 text-right font-mono">{h.market_value.toLocaleString()}</td>
+                    <td className={cn('px-2 py-1 text-right font-mono', pctColor(h.pnl))}>{h.pnl.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="text-[11px] text-muted">暂无持仓（买单待次日开盘成交）</div>
+        )}
+      </div>
+
+      {/* 成交记录 */}
+      <div>
+        <div className="mb-1 text-[10px] text-muted">买卖成交记录（{fills.length}）</div>
+        {fills.length > 0 ? (
+          <div className="max-h-48 overflow-y-auto">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="border-b border-border text-left text-[10px] text-muted">
+                  <th className="px-2 py-1 font-normal">日期</th>
+                  <th className="px-2 py-1 font-normal">方向</th>
+                  <th className="px-2 py-1 font-normal">代码</th>
+                  <th className="px-2 py-1 text-right font-normal">数量</th>
+                  <th className="px-2 py-1 text-right font-normal">成交价</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fills.slice(0, 100).map((f, i) => (
+                  <tr key={`${f.seq}-${i}`} className="border-b border-border/50">
+                    <td className="px-2 py-1 font-mono text-secondary">{f.date}</td>
+                    <td className={cn('px-2 py-1 font-medium', f.side === 'buy' ? 'text-red-500' : f.side === 'sell' ? 'text-emerald-500' : 'text-muted')}>
+                      {f.side === 'buy' ? '买入' : f.side === 'sell' ? '卖出' : f.side}
+                    </td>
+                    <td className="px-2 py-1 font-mono">{f.symbol}</td>
+                    <td className="px-2 py-1 text-right font-mono">{f.qty?.toLocaleString() ?? '--'}</td>
+                    <td className="px-2 py-1 text-right font-mono">{f.price != null ? f.price.toFixed(2) : '--'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="text-[11px] text-muted">暂无成交记录</div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function LiveFitPanel({ preset }: { preset: string }) {
   const [topN, setTopN] = useState(10)
   const [days, setDays] = useState(250)
@@ -519,6 +658,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
   const [sizeValue, setSizeValue] = useState(50_000)
   const [tradeTimeline, setTradeTimeline] = useState(0)
   const [hedgeMode, setHedgeMode] = useState<HedgeMode>('long')
+  const [liveAccount, setLiveAccount] = useState<string | null>(null)
 
   const replay = useMutation({
     mutationFn: () => api.factorRankLiveReplay({
@@ -809,7 +949,11 @@ function LiveFitPanel({ preset }: { preset: string }) {
               </thead>
               <tbody>
                 {accounts.map(a => (
-                  <tr key={a.account} className="border-b border-border/50">
+                  <tr
+                    key={a.account}
+                    onClick={() => setLiveAccount(prev => prev === a.account ? null : a.account)}
+                    className={cn('cursor-pointer border-b border-border/50', liveAccount === a.account && 'bg-primary/5')}
+                  >
                     <td className="px-2 py-1.5 font-mono text-secondary">{a.account}</td>
                     <td className="px-2 py-1.5">{a.preset ?? '—'}</td>
                     <td className="px-2 py-1.5 text-right font-mono">{a.top_n}</td>
@@ -818,12 +962,18 @@ function LiveFitPanel({ preset }: { preset: string }) {
                     <td className={cn('px-2 py-1.5 text-right', a.enabled ? 'text-emerald-500' : 'text-muted')}>
                       {a.enabled ? '运行中' : '已停止'}
                     </td>
-                    <td className="px-2 py-1.5 text-right">
+                    <td className="px-2 py-1.5 whitespace-nowrap text-right">
+                      <button
+                        onClick={e => { e.stopPropagation(); setLiveAccount(prev => prev === a.account ? null : a.account) }}
+                        className="text-[10px] text-primary hover:text-primary/80"
+                      >
+                        {liveAccount === a.account ? '收起' : '明细'}
+                      </button>
                       {a.enabled && (
                         <button
-                          onClick={() => stop.mutate(a.account)}
+                          onClick={e => { e.stopPropagation(); stop.mutate(a.account) }}
                           disabled={stop.isPending}
-                          className="text-[10px] text-muted hover:text-red-500"
+                          className="ml-2 text-[10px] text-muted hover:text-red-500"
                         >
                           停止
                         </button>
@@ -834,6 +984,10 @@ function LiveFitPanel({ preset }: { preset: string }) {
               </tbody>
             </table>
           </div>
+        )}
+
+        {liveAccount && accounts.some(a => a.account === liveAccount) && (
+          <LiveAccountDetail account={liveAccount} />
         )}
       </div>
     </div>
