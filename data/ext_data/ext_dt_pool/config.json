@@ -111,7 +111,7 @@
   },
   "market_level": false,
   "created_at": "2026-11-20T11:10:18.787017",
-  "updated_at": "2026-12-09T17:16:06.271486",
+  "updated_at": "2026-12-09T18:46:07.129066",
   "pull": {
     "url": "http://127.0.0.1:3021/zt_pool?pool=dt",
     "method": "GET",
@@ -122,7 +122,7 @@
     "schedule_minutes": 30,
     "schedule_seconds": null,
     "enabled": true,
-    "last_run": "2026-12-09T09:16:06.271486+00:00",
+    "last_run": "2026-12-09T10:46:07.127066+00:00",
     "last_status": "skipped",
     "last_message": "不在拉取时间窗口内",
     "last_rows": 45,
