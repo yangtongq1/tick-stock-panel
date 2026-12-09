@@ -5,7 +5,7 @@
   "side": "buy",
   "qty": 1700,
   "order_type": "next_open",
-  "status": "pending",
+  "status": "expired",
   "ref_price": 56.66,
   "postponed": 0,
   "source": "factor_live",
@@ -13,5 +13,5 @@
   "filled_at": null,
   "fill_price": null,
   "fees": null,
-  "reason": null
+  "reason": "资金不足 (需 96615.43, 可用 6152.70)"
 }

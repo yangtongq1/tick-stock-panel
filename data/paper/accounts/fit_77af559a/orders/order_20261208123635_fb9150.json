@@ -5,13 +5,13 @@
   "side": "buy",
   "qty": 14400,
   "order_type": "next_open",
-  "status": "pending",
+  "status": "filled",
   "ref_price": 6.94,
   "postponed": 0,
   "source": "factor_live",
   "created_at": "2026-12-08T12:36:35.769083+08:00",
-  "filled_at": null,
-  "fill_price": null,
-  "fees": null,
+  "filled_at": "2026-12-09T17:30:08.865424+08:00",
+  "fill_price": 6.9535,
+  "fees": 25.03,
   "reason": null
 }
