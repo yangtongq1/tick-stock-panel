@@ -549,6 +549,7 @@ function LiveAccountDetail({ account }: { account: string }) {
       {pending.length > 0 && (
         <div>
           <div className="mb-1 text-[10px] text-muted">待成交订单（{pending.length}）</div>
+          <div className="mb-1 text-[10px] text-muted/70">「次日开盘」单将在下一交易日 15:35 结算管道按当日开盘价撮合，成交后转入下方成交记录。</div>
           <div className="max-h-40 overflow-y-auto">
             <table className="w-full text-[11px]">
               <thead>
