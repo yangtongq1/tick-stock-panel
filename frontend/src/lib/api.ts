@@ -3796,6 +3796,7 @@ export const api = {
     rebalance_days?: number
     holding_days?: number
     size_value?: number
+    max_switches?: number
     initial_cash?: number
     order_type?: string
   }) =>

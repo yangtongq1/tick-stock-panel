@@ -307,6 +307,7 @@ DEFAULT_LIVE_CONFIG: dict[str, Any] = {
     "rebalance_days": 5,           # 调仓周期 (交易日)
     "holding_days": 0,             # 持有期 (日历日, v1 近似; 0=换仓制)
     "size_value": 50000.0,         # 单只买入金额 (元)
+    "max_switches": 0,             # 单次调仓最多换仓标的数 (0=不限, 即跌出全卖/新进全买)
     "order_type": "next_open",     # 成交时点 (次日开盘)
     "last_rebalance_date": None,   # 上次调仓交易日 (ISO)
     "created_at": None,
@@ -421,6 +422,7 @@ def rebalance_account(
     holding_days = int(cfg.get("holding_days", 0))
     ot = order_type or cfg.get("order_type", "next_open")
     sz = size_value if size_value is not None else float(cfg.get("size_value", 50000.0))
+    max_switches = int(cfg.get("max_switches", 0) or 0)
 
     target_symbols = [str(t["symbol"]) for t in target[:top_n]]
     target_set = set(target_symbols)
@@ -433,8 +435,11 @@ def rebalance_account(
     buys: list[dict] = []
     errors: list[str] = []
 
-    # ── 卖出: 不在目标组合、持有期已满 ──
+    # ── 卖出: 不在目标组合、持有期已满 (受 max_switches 上限约束) ──
+    sell_count = 0
     for sym, pos in positions.items():
+        if max_switches > 0 and sell_count >= max_switches:
+            break
         if float(pos.get("qty", 0)) <= 0:
             continue
         if sym in target_set:
@@ -456,11 +461,15 @@ def rebalance_account(
             errors.append(f"卖 {sym}: {err}")
         else:
             sells.append(order)
+            sell_count += 1
 
-    # ── 买入: 目标中未持仓 ──
+    # ── 买入: 目标中未持仓 (受 max_switches 上限约束) ──
     held = set(positions.keys())
     bought = {b["symbol"] for b in buys}
+    buy_count = 0
     for sym in target_symbols:
+        if max_switches > 0 and buy_count >= max_switches:
+            break
         if sym in held or sym in bought:
             continue
         price = ref_prices.get(sym, 0.0)
@@ -475,6 +484,7 @@ def rebalance_account(
         else:
             buys.append(order)
             bought.add(sym)
+            buy_count += 1
 
     return {
         "account": account_id,

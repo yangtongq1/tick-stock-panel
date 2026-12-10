@@ -709,6 +709,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
   const [rebalance, setRebalance] = useState(5)
   const [holding, setHolding] = useState(0)
   const [sizeValue, setSizeValue] = useState(50_000)
+  const [maxSwitches, setMaxSwitches] = useState(2)
   const [tradeTimeline, setTradeTimeline] = useState(0)
   const [hedgeMode, setHedgeMode] = useState<HedgeMode>('long')
   const [liveAccount, setLiveAccount] = useState<string | null>(null)
@@ -730,6 +731,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
       rebalance_days: rebalance,
       holding_days: holding,
       size_value: sizeValue,
+      max_switches: maxSwitches,
       initial_cash: initialCash,
     }),
     onSuccess: () => refetchAccounts(),
@@ -964,6 +966,12 @@ function LiveFitPanel({ preset }: { preset: string }) {
             <span className="text-muted">单只金额</span>
             <select value={sizeValue} onChange={e => setSizeValue(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
               {[{ v: 500, l: '500元' }, { v: 1_000, l: '1000元' }, { v: 2_000, l: '2000元' }, { v: 5_000, l: '5000元' }, { v: 20_000, l: '2万' }, { v: 50_000, l: '5万' }, { v: 100_000, l: '10万' }].map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted">单次换仓</span>
+            <select value={maxSwitches} onChange={e => setMaxSwitches(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
+              {[{ v: 1, l: '最多1只' }, { v: 2, l: '最多2只' }, { v: 3, l: '最多3只' }, { v: 0, l: '不限' }].map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
             </select>
           </div>
           <button

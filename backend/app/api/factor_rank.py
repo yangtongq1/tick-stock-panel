@@ -1559,6 +1559,7 @@ class LiveStartModel(BaseModel):
     rebalance_days: int = Field(default=5, ge=1, le=60)
     holding_days: int = Field(default=0, ge=0, le=120)
     size_value: float = Field(default=50_000.0, ge=500.0)
+    max_switches: int = Field(default=0, ge=0, le=20)  # 单次调仓最多换仓标的数 (0=不限)
     initial_cash: float = Field(default=1_000_000.0, ge=5_000.0)
     order_type: str = "next_open"
 
@@ -1613,6 +1614,7 @@ def factor_live_start(request: Request, body: LiveStartModel):
         "rebalance_days": body.rebalance_days,
         "holding_days": body.holding_days,
         "size_value": body.size_value,
+        "max_switches": body.max_switches,
         "order_type": body.order_type,
         "created_at": datetime.now().isoformat(),
     })
