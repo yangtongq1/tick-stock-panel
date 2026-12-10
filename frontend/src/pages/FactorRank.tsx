@@ -775,7 +775,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
         <div className="flex items-center gap-1.5">
           <span className="text-muted">本金</span>
           <select value={initialCash} onChange={e => setInitialCash(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
-            {[500_000, 1_000_000, 2_000_000].map(n => <option key={n} value={n}>{n / 10000} 万</option>)}
+            {[{ v: 5_000, l: '5千' }, { v: 10_000, l: '1万' }, { v: 50_000, l: '5万' }, { v: 500_000, l: '50万' }, { v: 1_000_000, l: '100万' }, { v: 2_000_000, l: '200万' }].map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
           </select>
         </div>
 
@@ -946,6 +946,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
       {/* 向前模拟盘启动区 */}
       <div className="mt-4 border-t border-border/50 pt-3">
         <div className="mb-2 text-xs text-secondary">向前实时模拟盘（落地虚拟账户 · 每日自动调仓）</div>
+        <div className="mb-2 text-[10px] text-muted">多账户独立运行：每次点「启动模拟盘」都新建一个独立虚拟账户（ID 自动生成），本金/单只金额各自独立。小本金（如 5 千）建议「持仓」选 3–5 只、「单只金额」≤ 1000 元——A 股一手 = 100 股，单只金额太低时高价股会因「金额不足一手」被拒。</div>
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <div className="flex items-center gap-1.5">
             <span className="text-muted">调仓周期</span>
@@ -962,7 +963,7 @@ function LiveFitPanel({ preset }: { preset: string }) {
           <div className="flex items-center gap-1.5">
             <span className="text-muted">单只金额</span>
             <select value={sizeValue} onChange={e => setSizeValue(Number(e.target.value))} className="rounded-md border border-border bg-base px-2 py-1 text-foreground">
-              {[20_000, 50_000, 100_000].map(n => <option key={n} value={n}>{n / 10000} 万</option>)}
+              {[{ v: 500, l: '500元' }, { v: 1_000, l: '1000元' }, { v: 2_000, l: '2000元' }, { v: 5_000, l: '5000元' }, { v: 20_000, l: '2万' }, { v: 50_000, l: '5万' }, { v: 100_000, l: '10万' }].map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
             </select>
           </div>
           <button

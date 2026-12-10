@@ -1385,7 +1385,7 @@ class LiveReplayModel(BaseModel):
     preset: str | None = None
     top_n: int = Field(default=10, ge=3, le=50)
     days: int = Field(default=250, ge=60, le=750)
-    initial_cash: float = Field(default=1_000_000.0, ge=10_000.0)
+    initial_cash: float = Field(default=1_000_000.0, ge=5_000.0)
     weighting: str = "equal"           # 预留: equal 等权 (v1 仅等权)
     timelines: list[LiveTimelineModel] | None = None
 
@@ -1558,8 +1558,8 @@ class LiveStartModel(BaseModel):
     top_n: int = Field(default=10, ge=3, le=50)
     rebalance_days: int = Field(default=5, ge=1, le=60)
     holding_days: int = Field(default=0, ge=0, le=120)
-    size_value: float = Field(default=50_000.0, ge=1_000.0)
-    initial_cash: float = Field(default=1_000_000.0, ge=10_000.0)
+    size_value: float = Field(default=50_000.0, ge=500.0)
+    initial_cash: float = Field(default=1_000_000.0, ge=5_000.0)
     order_type: str = "next_open"
 
 
