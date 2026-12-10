@@ -99,6 +99,14 @@ def publish_increment(data_dir: Path) -> dict:
         return {"ok": False, "pushed": False,
                 "detail": "数据目录不在 git 仓库内, 跳过发布 (独立部署无 git 属正常)"}
 
+    # data 已移出 git 跟踪 (2026-12-10): 行情不再随 git 分发, 各机器自行拉取。
+    # 检测 data/kline_daily 是否仍被跟踪; 不再跟踪则直接跳过, 避免 git add
+    # 对已忽略路径报错 (exit 1)。
+    r = _git(repo_root, "ls-files", "--", "data/kline_daily")
+    if r.returncode == 0 and not r.stdout.strip():
+        return {"ok": True, "pushed": False,
+                "detail": "data 已移出 git 跟踪 (行情本地管理), 跳过行情发布"}
+
     # 1. add 白名单目录 (不存在的跳过 — git add 对不存在的 pathspec 会 fatal)
     targets = [f"data/{d}" for d in _ALLOWED_DIRS if (repo_root / "data" / d).exists()]
     if not targets:
