@@ -618,6 +618,7 @@ function LiveAccountDetail({ account }: { account: string }) {
                   <th className="px-2 py-1 text-right font-normal">成本</th>
                   <th className="px-2 py-1 text-right font-normal">现价</th>
                   <th className="px-2 py-1 text-right font-normal">市值</th>
+                  <th className="px-2 py-1 text-right font-normal">占比</th>
                   <th className="px-2 py-1 text-right font-normal">盈亏</th>
                 </tr>
               </thead>
@@ -638,7 +639,11 @@ function LiveAccountDetail({ account }: { account: string }) {
                     <td className="px-2 py-1 text-right font-mono">{h.avg_cost.toFixed(2)}</td>
                     <td className="px-2 py-1 text-right font-mono">{h.last_price.toFixed(2)}</td>
                     <td className="px-2 py-1 text-right font-mono">{h.market_value.toLocaleString()}</td>
-                    <td className={cn('px-2 py-1 text-right font-mono', pctColor(h.pnl))}>{h.pnl.toLocaleString()}</td>
+                    <td className="px-2 py-1 text-right font-mono text-muted">{fmtPct(ov?.market_value ? (h.market_value / ov.market_value) * 100 : 0)}</td>
+                    <td className={cn('px-2 py-1 text-right font-mono', pctColor(h.pnl))}>
+                      {h.pnl.toLocaleString()}
+                      <span className="opacity-70">（{fmtPct(h.pnl_pct)}）</span>
+                    </td>
                   </tr>
                 ))}
               </tbody>
