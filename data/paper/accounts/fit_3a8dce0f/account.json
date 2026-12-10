@@ -1,0 +1,12 @@
+{
+  "id": "fit_3a8dce0f",
+  "name": "fit_3a8dce0f",
+  "initial_cash": 5000.0,
+  "cash": 5000.0,
+  "commission_pct": 0.00025,
+  "stamp_tax_pct": 0.001,
+  "slippage_bps": 5.0,
+  "queue_limit_orders": false,
+  "status": "active",
+  "created_at": "2026-12-10T14:52:58.822192+08:00"
+}
