@@ -175,7 +175,8 @@ export function LadderMini({ limit }: { limit: OverviewMarket['limit'] }) {
       {tiers.length === 0 && <div className="rounded border border-dashed border-border py-5 text-center text-xs text-muted">暂无 2 板以上</div>}
       {tiers.map(t => {
         const stocks = t.stocks ?? []
-        const showStocks = stocks.length > 0 && stocks.length <= 3
+        const shown = stocks.slice(0, 3)
+        const extra = stocks.length - shown.length
         return (
           <div key={t.boards} className="rounded bg-elevated/35 px-2 py-1.5">
             <div className="grid grid-cols-[42px_1fr_auto] items-center gap-2">
@@ -185,13 +186,16 @@ export function LadderMini({ limit }: { limit: OverviewMarket['limit'] }) {
               </div>
               <span className="font-mono text-xs text-foreground">{t.count}</span>
             </div>
-            {showStocks && (
-              <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 pl-[50px]">
-                {stocks.map(s => (
+            {stocks.length > 0 && (
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-[50px]">
+                {shown.map(s => (
                   <span key={s.symbol} className="inline-flex items-center gap-0.5 text-[9px] text-secondary">
                     {s.name || s.symbol}
                   </span>
                 ))}
+                {extra > 0 && (
+                  <span className="inline-flex items-center text-[9px] text-muted">+{extra}</span>
+                )}
               </div>
             )}
           </div>
