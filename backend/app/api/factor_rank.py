@@ -1528,6 +1528,13 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
             "trade_count": len(trades),
             "trades": trades,
             "hedged": factor_live.hedge_series(r["nav"], r["benchmark"]),
+            "short": factor_live.replay_short(
+                panel,
+                top_n=body.top_n,
+                rebalance_days=tl.rebalance,
+                holding_days=tl.holding,
+                initial_cash=body.initial_cash,
+            ),
         }
         # 真实股指期货对冲 (IC/IM): 指数日线已同步则输出, 含贴水成本
         dates = [x["date"] for x in r["nav"]]
@@ -1546,7 +1553,7 @@ def factor_live_replay(request: Request, body: LiveReplayModel):
         "top_n": body.top_n,
         "initial_cash": body.initial_cash,
         "weights": _resolve_weights(body.preset),
-        "note": "纯多头口径: 佣金万2.5/印花税千1(卖)/滑点5bps, T+1开盘成交, 一字涨跌停不可成交; 换仓制(holding=0)每次调仓全换。hedged=市场中性合成(对冲后日收益=多头−全市场等权), 为 alpha 的 beta 代理口径。hedged_ic/hedged_im=真实股指期货对冲代理(做空中证500/中证1000), 年化贴水分别按10%/12%假设摊销, 实际需查实时基差。",
+        "note": "纯多头口径: 佣金万2.5/印花税千1(卖)/滑点5bps, T+1开盘成交, 一字涨跌停不可成交; 换仓制(holding=0)每次调仓全换。short=纯空头(做空综合分最低的 bottom N, 融券理论口径, 不模拟融券成交与涨跌停, 不计费用)。hedged=市场中性合成(对冲后日收益=多头−全市场等权), 为 alpha 的 beta 代理口径。hedged_ic/hedged_im=真实股指期货对冲代理(做空中证500/中证1000), 年化贴水分别按10%/12%假设摊销, 实际需查实时基差。",
     }
 
 

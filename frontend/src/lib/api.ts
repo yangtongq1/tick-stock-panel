@@ -498,6 +498,7 @@ export interface FactorRankLiveReplayResult {
   hedged: FactorRankLiveHedged
   hedged_ic?: FactorRankLiveHedged
   hedged_im?: FactorRankLiveHedged
+  short?: FactorRankLiveHedged
 }
 
 /** 实盘拟合 — 历史回放 (多时间线对比) */

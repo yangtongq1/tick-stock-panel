@@ -252,6 +252,78 @@ def replay_long(
     }
 
 
+def replay_short(
+    panel,
+    *,
+    top_n: int,
+    rebalance_days: int,
+    holding_days: int,
+    initial_cash: float,
+    commission_pct: float = DEFAULT_COMMISSION_PCT,
+    stamp_tax_pct: float = DEFAULT_STAMP_TAX_PCT,
+    slippage_bps: float = DEFAULT_SLIPPAGE_BPS,
+) -> dict[str, Any]:
+    """历史回放拟合: 纯空头 bottom N 组合, 融券理论口径。
+
+    与 replay_long 互补: 做空综合分最低的 bottom N, 空头日收益 = -(bottom N 等权日收益)。
+    A 股融券门槛高、券源稀缺, 故为理论口径 (对齐 /performance 的 short), 不模拟
+    逐笔融券卖出/买回与涨跌停撮合, 不计佣金/印花税。
+    返回: {label, nav, benchmark, metrics} (无 trades, 理论口径无成交模拟)。
+    """
+    import polars as pl
+
+    if panel.is_empty() or "close" not in panel.columns:
+        return {"label": f"纯空头(bottom {top_n})", "nav": [], "benchmark": [], "metrics": {}}
+
+    # T 日收盘选股, T+1 日收益 (与 /performance short 口径一致)
+    panel = panel.sort(["symbol", "date"]).with_columns(
+        (pl.col("close").shift(-1) / pl.col("close") - 1.0).over("symbol").alias("next_ret")
+    )
+    # 每日截面综合分排名 (降序), bottom N = 排名末尾的 N 只
+    panel = panel.with_columns(
+        pl.col("composite_score").rank(method="ordinal", descending=True).over("date").alias("_rank"),
+        pl.len().over("date").alias("_cnt"),
+    )
+    bottom = panel.filter(pl.col("_rank") > pl.col("_cnt") - top_n)
+    short_daily = bottom.group_by("date").agg(pl.col("next_ret").mean().alias("short_ret"))
+    mkt_daily = panel.group_by("date").agg(pl.col("next_ret").mean().alias("mkt_ret"))
+    daily = (
+        short_daily.join(mkt_daily, on="date", how="inner")
+        .sort("date")
+        .drop_nulls(subset=["short_ret", "mkt_ret"])
+    )
+
+    if daily.height < 2:
+        return {"label": f"纯空头(bottom {top_n})", "nav": [], "benchmark": [], "metrics": {}}
+
+    short_ret = daily["short_ret"].to_numpy()   # bottom 组合实际日收益
+    mkt = daily["mkt_ret"].to_numpy()
+    dates = daily["date"].to_list()
+    leg = -short_ret                              # 做空腿日收益 (bottom 跌则赚)
+    nav = np.cumprod(1.0 + leg)
+    bench = np.cumprod(1.0 + mkt)
+
+    nav_series = [{"date": str(d), "value": round(float(v), 6)} for d, v in zip(dates, nav)]
+    benchmark_series = [{"date": str(d), "value": round(float(v), 6)} for d, v in zip(dates, bench)]
+
+    metrics: dict[str, Any] = {"days": int(daily.height), "top_n": top_n}
+    metrics["total_return"] = round(float(nav[-1] - 1.0), 4)
+    metrics["annual_return"] = round(float(nav[-1] ** (252.0 / max(len(leg), 1)) - 1.0), 4)
+    mu = float(np.mean(leg))
+    sd = float(np.std(leg, ddof=1))
+    metrics["sharpe"] = round(float(mu / sd * np.sqrt(252.0)), 4) if sd > 1e-12 else 0.0
+    metrics["win_rate"] = round(float((leg > 0).mean()), 4)
+    peak = np.maximum.accumulate(nav)
+    metrics["max_drawdown"] = round(float(((nav - peak) / peak).min()), 4)
+
+    return {
+        "label": f"纯空头(bottom {top_n})",
+        "nav": nav_series,
+        "benchmark": benchmark_series,
+        "metrics": metrics,
+    }
+
+
 def hedge_series(
     nav_series: list[dict],
     benchmark_series: list[dict],

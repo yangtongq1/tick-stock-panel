@@ -430,10 +430,11 @@ const LIVE_TIMELINES: FactorRankLiveTimeline[] = [
 
 const LIVE_COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899']
 
-type HedgeMode = 'long' | 'hedged' | 'hedged_ic' | 'hedged_im'
+type HedgeMode = 'long' | 'short' | 'hedged' | 'hedged_ic' | 'hedged_im'
 
 // 按对冲模式取对应净值/指标对象 (ic/im 指数未同步时后端不返回 → null)
 function hedgeOf(r: FactorRankLiveReplayResult, mode: HedgeMode): FactorRankLiveHedged | null {
+  if (mode === 'short') return r.short ?? null
   if (mode === 'hedged') return r.hedged
   if (mode === 'hedged_ic') return r.hedged_ic ?? null
   if (mode === 'hedged_im') return r.hedged_im ?? null
@@ -815,6 +816,12 @@ function LiveFitPanel({ preset }: { preset: string }) {
                 纯多头
               </button>
               <button
+                onClick={() => setHedgeMode('short')}
+                className={cn('rounded px-2 py-0.5 text-[11px]', hedgeMode === 'short' ? 'bg-primary text-primary-foreground' : 'text-muted hover:text-foreground')}
+              >
+                空头(理论)
+              </button>
+              <button
                 onClick={() => setHedgeMode('hedged')}
                 className={cn('rounded px-2 py-0.5 text-[11px]', hedgeMode === 'hedged' ? 'bg-primary text-primary-foreground' : 'text-muted hover:text-foreground')}
               >
@@ -880,6 +887,11 @@ function LiveFitPanel({ preset }: { preset: string }) {
               </tbody>
             </table>
           </div>
+          {hedgeMode === 'short' && (
+            <p className="mt-2 text-[10px] text-muted">
+              纯空头口径：做空综合分最低的 bottom N，空头日收益 = −(bottom N 等权日收益)。融券理论口径（A 股券源稀缺、成本高），不模拟融券成交与涨跌停、不计费用，仅用于观察「做空最差标的」是否贡献 alpha。
+            </p>
+          )}
           {hedgeMode === 'hedged' && (
             <p className="mt-2 text-[10px] text-muted">
               市场中性口径：对冲后日收益 = 纯多头日收益 − 全市场等权日收益（beta 代理，非真实股指期货）。净值 &gt;1.0 表示有正超额 alpha。
