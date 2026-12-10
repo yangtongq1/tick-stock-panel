@@ -2752,22 +2752,43 @@ class KlineRepository:
         self._optimistic_upsert_partition(out, df, None)
 
     def _with_instrument_metadata(self, asset_type: str, df: pl.DataFrame) -> pl.DataFrame:
-        """补齐实时内存缓存所需的维表字段；这些字段不会写入 enriched 分区。"""
+        """补齐实时内存缓存所需的维表字段；这些字段不会写入 enriched 分区。
+
+        除新增缺失列 (name/total_shares/float_shares) 外, 对已存在但为 null/空串
+        的 name 也按行补齐 —— 实时缓存经 diagonal 合并后, 非实时行会带 null name,
+        只按「列缺失」join 会把这份半空名称原样留在缓存里, 下游直接读缓存
+        (自选/监控/梯队等) 就会偶发缺名。
+        """
         if asset_type not in {"stock", "etf"} or df.is_empty():
             return df
         instruments = self.get_instruments_asset(asset_type)
         if instruments.is_empty() or "symbol" not in instruments.columns:
             return df
-        metadata_cols = [
-            c for c in ("name", "total_shares", "float_shares")
-            if c in instruments.columns and c not in df.columns
-        ]
-        if not metadata_cols:
-            return df
-        metadata = instruments.select(["symbol", *metadata_cols]).unique(
-            subset=["symbol"], keep="last",
-        )
-        return df.join(metadata, on="symbol", how="left")
+        inst = instruments.select(
+            [c for c in ("symbol", "name", "total_shares", "float_shares")
+             if c in instruments.columns]
+        ).unique(subset=["symbol"], keep="last")
+
+        missing_cols = [c for c in ("name", "total_shares", "float_shares") if c not in df.columns]
+        if missing_cols:
+            df = df.join(inst.select(["symbol", *missing_cols]), on="symbol", how="left")
+
+        if "name" in df.columns and "name" in inst.columns:
+            missing = pl.col("name").is_null() | (pl.col("name").cast(pl.Utf8).str.strip_chars() == "")
+            if df.select(missing.any()).item():
+                df = (
+                    df.join(
+                        inst.select("symbol", pl.col("name").alias("_instrument_name")),
+                        on="symbol", how="left", maintain_order="left",
+                    )
+                    .with_columns(
+                        pl.when(missing).then(
+                            pl.col("_instrument_name").cast(pl.Utf8).str.strip_chars().replace("", None)
+                        ).otherwise(pl.col("name")).alias("name")
+                    )
+                    .drop("_instrument_name")
+                )
+        return df
 
     def merge_live_enriched_asset(self, asset_type: str, df: pl.DataFrame) -> None:
         """按 symbol 合并当天 enriched 分区和内存缓存。用于少量自选实时。"""
@@ -2793,6 +2814,10 @@ class KlineRepository:
                 subset=["symbol", "date"], keep="last"
             )
         merged_cache = merged_cache.sort(["symbol"])
+        # diagonal 合并后, 来自旧缓存的行可能带 null name (旧缓存为降级 14 列
+        # 或 instruments 未加载时构建), 与实时批次 (含 name) 拼接即产生半空名称。
+        # 在此统一按行补齐, 保证 _enriched_cache 对下游始终名实相符。
+        merged_cache = self._with_instrument_metadata(asset_type, merged_cache)
 
         from app.indicators.pipeline import ENRICHED_STORAGE_COLS
         storage_cols = [c for c in ENRICHED_STORAGE_COLS if c in df.columns]

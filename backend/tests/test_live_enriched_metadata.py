@@ -61,6 +61,28 @@ def test_live_enriched_cache_keeps_instrument_metadata_without_persisting_it(tmp
     assert "float_shares" not in persisted.columns
 
 
+def test_merge_fills_partial_names_for_existing_nameless_cache(tmp_path):
+    """旧缓存降级为 14 列 (无 name) 时, 盘中 merge 只带一只实时票, diagonal
+    合并后其余行 name 为 null —— 必须按行补齐, 否则下游读缓存偶发缺名。"""
+    repo = _repo(tmp_path)
+    today = cn_today()
+    # 模拟无 name 的旧缓存 (降级/冷启动路径), 两只股票
+    repo._enriched_cache = pl.DataFrame({
+        "symbol": ["600000.SH", "000001.SZ"],
+        "date": [today, today],
+        "close": [10.0, 11.0],
+    })
+    repo._enriched_cache_date = today
+
+    repo.merge_live_enriched_asset("stock", _live_row("000001.SZ", 12.0))
+
+    cached, cached_date = repo.get_enriched_latest()
+    assert cached_date == today
+    assert cached["name"].null_count() == 0
+    names = {r["symbol"]: r["name"] for r in cached.select("symbol", "name").to_dicts()}
+    assert names == {"600000.SH": "浦发银行", "000001.SZ": "平安银行"}
+
+
 def test_history_strategy_monitor_keeps_live_row_with_exclude_st_enabled(tmp_path):
     strategy_dir = tmp_path / "strategies"
     strategy_dir.mkdir()
