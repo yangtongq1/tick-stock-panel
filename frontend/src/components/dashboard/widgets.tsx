@@ -217,7 +217,7 @@ export function StockList({ title, rows, mode, onStockClick, activeSymbol }: {
         <h3 className="text-xs font-semibold text-foreground">{title}</h3>
         <span className="text-[9px] text-muted">共 {rows.length} 条</span>
       </div>
-      <div className="flex-1 min-h-0 space-y-1 overflow-y-auto">
+      <div className="no-scrollbar flex-1 min-h-0 space-y-1 overflow-y-auto">
         {rows.map((r, idx) => (
           <div
             key={`${r.symbol}-${idx}`}
@@ -273,7 +273,7 @@ export function RankColumn({ title, rows, tone, onStockClick, onDimensionClick, 
   activeSymbol?: string;
 }) {
   return (
-    <div className="min-w-0 min-h-0 overflow-y-auto space-y-1">
+    <div className="no-scrollbar min-w-0 min-h-0 overflow-y-auto space-y-1">
       <div className={`text-[10px] font-medium ${tone === 'bull' ? 'text-bull' : 'text-bear'}`}>{title}</div>
       {rows.map((r, idx) => {
         const kind = r.source_field ? dimensionKindForSourceField(r.source_field) : null
