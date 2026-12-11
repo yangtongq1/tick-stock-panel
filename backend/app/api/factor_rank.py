@@ -1843,3 +1843,542 @@ def factor_gold():
             "60 日动量显著为正=避险升温(减配高 beta/题材, 增配防御), 显著为负=避险降温。"
         ),
     }
+
+
+# ── 量化实盘策略: 核心闭环 (多因子入池 → Markowitz/PCA 配权 → Kelly 仓位 ────
+#    → GARCH 风险预算 → HMM 择时 → GBM 风险) → 中低频指增标的 + 权重 + 回放净值。
+# 与 /performance、/live/replay 的「等权 top N」不同: 这里是数学模型的组合配权,
+# 每个模型产出一段诊断, 供前端逐维度展示 (对应「多维度打分」需求)。
+
+def _panel_returns(panel: pl.DataFrame) -> pl.DataFrame:
+    """给历史因子面板附加个股日收益 ret 列 (T 日收盘 → T+1 前用 shift(1))。"""
+    return panel.sort(["symbol", "date"]).with_columns(
+        (pl.col("close") / pl.col("close").shift(1).over("symbol") - 1.0).alias("ret")
+    )
+
+
+def _market_returns_by_date(panel: pl.DataFrame) -> pl.DataFrame:
+    """全市场等权日收益 (按 date 分组, 供 HMM 择时的市场代理)。"""
+    return (
+        panel.filter(pl.col("ret").is_not_null())
+        .group_by("date")
+        .agg(pl.col("ret").mean().alias("mkt_ret"))
+        .sort("date")
+    )
+
+
+def _candidate_returns_matrix(
+    panel: pl.DataFrame,
+    candidates: list[str],
+) -> tuple[np.ndarray, list[str], np.ndarray]:
+    """把候选池 close 宽表 pivot 成对齐的收益矩阵。
+
+    返回 (returns_matrix (T,p), ret_dates, market_returns (T,))。
+    停牌日 close 前向填充 (收益为 0), 保证所有标的对齐同一交易日轴。
+    """
+    import numpy as np
+
+    wide = (
+        panel.filter(pl.col("symbol").is_in(candidates))
+        .select(["date", "symbol", "close"])
+        .pivot(index="date", on="symbol", values="close")
+        .sort("date")
+    )
+    # 停牌日前向填充 (价格不变), 再算日收益 (第一行 shift 后为 null, drop)
+    wide = wide.with_columns([pl.col(c).forward_fill() for c in candidates])
+    ret_df = wide.select(
+        ["date", *[(pl.col(c) / pl.col(c).shift(1) - 1.0).alias(c) for c in candidates]]
+    ).drop_nulls(subset=candidates)
+
+    dates = ret_df["date"].cast(pl.Utf8).to_list()
+    returns_matrix = ret_df.select(candidates).to_numpy()
+
+    # 市场收益对齐到同一交易日轴
+    market = _market_returns_by_date(panel).filter(pl.col("date").is_in(ret_df["date"]))
+    market_returns = market["mkt_ret"].to_numpy()
+
+    # 防御: 长度对齐 (取交集, 极端缺数据时截断)
+    n = min(returns_matrix.shape[0], market_returns.size)
+    return returns_matrix[:n], dates[:n], market_returns[:n]
+
+
+def _build_portfolio_inputs(
+    panel: pl.DataFrame,
+    top_k: int,
+) -> dict:
+    """从历史因子面板构建核心闭环的 numpy 输入。
+
+    返回 {candidates, scores, returns_matrix, dates, market_returns}。
+    候选池 = 最新截面按 composite_score 降序 top_k (评分选举入池)。
+    """
+    import numpy as np
+
+    panel = _panel_returns(panel)
+    latest = panel["date"].max()
+    cross = (
+        panel.filter(pl.col("date") == latest)
+        .sort("composite_score", descending=True, nulls_last=True)
+    )
+    candidates = cross.head(top_k)["symbol"].to_list()
+    scores = np.asarray(cross.head(top_k)["composite_score"].to_numpy(), dtype=np.float64)
+
+    returns_matrix, dates, market_returns = _candidate_returns_matrix(panel, candidates)
+    return {
+        "candidates": candidates,
+        "scores": scores,
+        "returns_matrix": returns_matrix,
+        "dates": dates,
+        "market_returns": market_returns,
+    }
+
+
+@router.get("/portfolio")
+def factor_portfolio(
+    request: Request,
+    top_k: int = Query(default=30, ge=10, le=100, description="候选池大小 (评分选举入池)"),
+    days: int = Query(default=250, ge=120, le=750, description="回看交易日数 (协方差/择时样本)"),
+    preset: str | None = Query(default=None, description="权重方案"),
+    kelly_fraction: float = Query(default=0.5, ge=0.1, le=1.0, description="fractional Kelly 系数"),
+    max_leverage: float = Query(default=1.0, ge=0.2, le=2.0, description="总杠杆上限"),
+    target_vol: float | None = Query(default=0.18, ge=0.05, le=0.60, description="目标年化波动率 (None=不缩放)"),
+):
+    """中低频指数增强组合构建 — 核心闭环输出 (标的 + 权重 + 各维度诊断)。
+
+    流水线: 多因子综合分 top_k 选举入池 → 期望收益收缩 + Ledoit-Wolf/PCA 协方差
+    → Markowitz 长仓配权 → 组合 fractional Kelly 杠杆 → GARCH 目标波动率预算
+    → HMM 市场状态择时 → GBM VaR/CVaR 风险敞口。
+
+    返回: holdings(标的+权重), gross/cash, diagnostics(每模型一段), risk(VaR/CVaR)。
+    """
+    import numpy as np
+
+    panel = _load_live_panel(request, days, preset)
+    empty = {"data_date": None, "holdings": [], "gross": 0.0, "cash": 1.0,
+             "diagnostics": {}, "risk": {}, "weights": _resolve_weights(preset),
+             "preset": preset or DEFAULT_PRESET, "note": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    inputs = _build_portfolio_inputs(panel, top_k)
+    returns_matrix = inputs["returns_matrix"]
+    if returns_matrix.shape[0] < 30 or returns_matrix.shape[1] < 3:
+        return {**empty, "note": "候选池样本不足 (需 ≥30 交易日且 ≥3 标的)"}
+
+    # 目标波动率: 年化 → 日频
+    target_vol_daily = target_vol / np.sqrt(252.0) if target_vol else None
+
+    from app.quant.portfolio import construct_portfolio
+    out = construct_portfolio(
+        returns_matrix,
+        inputs["candidates"],
+        inputs["scores"],
+        inputs["market_returns"],
+        rf=0.0,
+        kelly_fraction=kelly_fraction,
+        max_leverage=max_leverage,
+        target_vol=target_vol_daily,
+        var_horizon=10,
+        var_confidence=0.95,
+    )
+
+    # 附加股票名称
+    name_map = _load_name_map(_get_engine(request))
+    sym2name: dict[str, str] = {}
+    if not name_map.is_empty():
+        sym2name = dict(zip(name_map["symbol"].to_list(), name_map["name"].to_list(), strict=False))
+    for h in out["holdings"]:
+        h["name"] = sym2name.get(h["symbol"], h["symbol"])
+
+    data_date = str(inputs["dates"][-1]) if inputs["dates"] else None
+    return {
+        "data_date": data_date,
+        "holdings": out["holdings"],
+        "gross": out["gross"],
+        "cash": out["cash"],
+        "diagnostics": out["diagnostics"],
+        "risk": out["risk"],
+        "weights": _resolve_weights(preset),
+        "preset": preset or DEFAULT_PRESET,
+        "params": {
+            "top_k": top_k, "days": days, "kelly_fraction": kelly_fraction,
+            "max_leverage": max_leverage, "target_vol": target_vol,
+        },
+        "note": (
+            "核心闭环: 综合分 top_k 入池 → 期望收益收缩 + Ledoit-Wolf/PCA 协方差 → "
+            "Markowitz 长仓配权 → fractional Kelly 杠杆 → GARCH 目标波动率预算 → "
+            "HMM 市场状态择时 → GBM VaR/CVaR。权重为「优化配权 × 杠杆 × 波动率缩放 × "
+            "状态择时」后的最终仓位, 现金 = 1 - Σw。"
+        ),
+    }
+
+
+class PortfolioReplayModel(BaseModel):
+    preset: str | None = None
+    top_k: int = Field(default=30, ge=10, le=100)
+    days: int = Field(default=250, ge=120, le=750)
+    lookback: int = Field(default=120, ge=60, le=250, description="单期协方差/择时估计窗口 (交易日)")
+    rebalance_days: int = Field(default=21, ge=5, le=60, description="调仓周期 (交易日)")
+    kelly_fraction: float = Field(default=0.5, ge=0.1, le=1.0)
+    max_leverage: float = Field(default=1.0, ge=0.2, le=2.0)
+    target_vol: float | None = Field(default=0.18, ge=0.05, le=0.60)
+
+
+@router.post("/portfolio/replay")
+def factor_portfolio_replay(request: Request, body: PortfolioReplayModel):
+    """核心闭环 walk-forward 回放: 加权组合 (Markowitz/Kelly/GARCH/HMM) vs 等权基线。
+
+    每 rebalance_days 个交易日, 用截至当日的最近 lookback 窗口构建组合权重,
+    下一交易日按权重持有到下次调仓。产出加权组合净值 vs 等权 top_k 基线净值 + 指标,
+    验证「数学配权」相对「等权 top N」是否带来超额/降波动。
+    """
+    import numpy as np
+
+    panel = _load_live_panel(request, body.days, body.preset)
+    empty = {"weighted": {"nav": [], "metrics": {}}, "equal": {"nav": [], "metrics": {}},
+             "preset": body.preset or DEFAULT_PRESET, "note": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    panel = _panel_returns(panel)
+    all_dates = sorted(panel["date"].unique().to_list())
+
+    # 每个调仓日构建组合, 次日持有
+    from app.quant.portfolio import construct_portfolio
+
+    weighted_ret: list[float] = []
+    equal_ret: list[float] = []
+    ret_dates: list[str] = []
+
+    target_vol_daily = body.target_vol / np.sqrt(252.0) if body.target_vol else None
+
+    for i in range(body.lookback, len(all_dates), body.rebalance_days):
+        d = all_dates[i]
+        # 截至 d 的窗口 (前 lookback 个交易日)
+        window = panel.filter(pl.col("date") <= d)
+        window_dates = sorted(window["date"].unique().to_list())
+        if len(window_dates) < body.lookback:
+            continue
+        window = window.filter(pl.col("date").is_in(window_dates[-body.lookback:]))
+
+        # 当日截面 → 候选池
+        cross = (
+            window.filter(pl.col("date") == d)
+            .sort("composite_score", descending=True, nulls_last=True)
+        )
+        candidates = cross.head(body.top_k)["symbol"].to_list()
+        scores = np.asarray(cross.head(body.top_k)["composite_score"].to_numpy(), dtype=np.float64)
+
+        returns_matrix, dates, market_returns = _candidate_returns_matrix(window, candidates)
+        if returns_matrix.shape[0] < 30 or returns_matrix.shape[1] < 3:
+            continue
+
+        out = construct_portfolio(
+            returns_matrix, candidates, scores, market_returns,
+            rf=0.0, kelly_fraction=body.kelly_fraction, max_leverage=body.max_leverage,
+            target_vol=target_vol_daily, var_horizon=10, var_confidence=0.95,
+        )
+        w = np.array([out["weights"].get(c, 0.0) for c in candidates], dtype=np.float64)
+
+        # 持有期: 下一调仓日之前的所有交易日收益 (用 panel 已算好的 ret 列直接 pivot)
+        next_idx = min(i + body.rebalance_days, len(all_dates))
+        hold_dates = all_dates[i + 1:next_idx]
+        if not hold_dates:
+            continue
+
+        hold_wide = (
+            panel.filter(pl.col("symbol").is_in(candidates) & pl.col("date").is_in(hold_dates))
+            .select(["date", "symbol", "ret"])
+            .pivot(index="date", on="symbol", values="ret")
+            .sort("date")
+            .fill_null(0.0)  # 停牌日收益记为 0
+        )
+        eq_w = np.full(len(candidates), 1.0 / len(candidates))
+        for row in hold_wide.iter_rows(named=True):
+            r = np.array([float(row.get(c, 0.0) or 0.0) for c in candidates], dtype=np.float64)
+            weighted_ret.append(float(w @ r))
+            equal_ret.append(float(eq_w @ r))
+            ret_dates.append(str(row["date"])[:10])
+
+    if not weighted_ret:
+        return empty
+
+    def _nav_metrics(rets: list[float]) -> dict:
+        r = np.array(rets, dtype=np.float64)
+        nav = np.cumprod(1.0 + r)
+        mu = float(r.mean())
+        sd = float(r.std(ddof=1))
+        peak = np.maximum.accumulate(nav)
+        return {
+            "nav": [{"date": d, "value": round(float(v), 6)} for d, v in zip(ret_dates, nav)],
+            "metrics": {
+                "days": int(r.size),
+                "total_return": round(float(nav[-1] - 1.0), 4),
+                "annual_return": round(float(nav[-1] ** (252.0 / max(r.size, 1)) - 1.0), 4),
+                "sharpe": round(float(mu / sd * np.sqrt(252.0)), 4) if sd > 1e-12 else 0.0,
+                "volatility": round(float(sd * np.sqrt(252.0)), 4),
+                "max_drawdown": round(float(((nav - peak) / peak).min()), 4),
+            },
+        }
+
+    return {
+        "weighted": _nav_metrics(weighted_ret),
+        "equal": _nav_metrics(equal_ret),
+        "preset": body.preset or DEFAULT_PRESET,
+        "params": body.model_dump(),
+        "note": (
+            "walk-forward 回放: 每 rebalance_days 个交易日用最近 lookback 窗口构建 "
+            "Markowitz/Kelly/GARCH/HMM 加权组合, 与等权 top_k 基线对比。持有期收益为 "
+            "候选池次日开盘口径的简化 (未计费用/涨跌停), 用于验证数学配权是否相对 "
+            "等权带来超额或降波动。"
+        ),
+    }
+
+
+# ── ML 因子挖掘: 岭回归 walk-forward 合成预测因子 ─────────────────────────
+
+# ML 特征因子: 取注册表前 N 个量价类因子 (动量/均线/超买超卖/波动/量能),
+# 避开后段的财务 pit 因子 (历史回测中常缺省)。与 mining_schedule 取前 48 对齐。
+ML_FEATURE_COUNT = 40
+
+
+def _ml_feature_ids() -> list[str]:
+    from app.factors.registry import factor_columns_view
+    return [it["id"] for it in factor_columns_view()[:ML_FEATURE_COUNT]]
+
+
+def _load_ml_panel(request: Request, days: int) -> tuple[pl.DataFrame, list[str]]:
+    """加载含因子列的历史面板 (供 ML 挖掘), 过滤北交所/ST, 保留最后 days 个交易日。
+
+    返回 (panel, feature_ids)。panel 含 date/symbol/close + 各因子列。
+    """
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+
+    feature_ids = _ml_feature_ids()
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)
+    config = FactorBatchConfig(
+        factor_names=feature_ids, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    svc = FactorBacktestService(_get_engine(request))
+    panel = svc._load_factor_panel(config, feature_ids, warmup_bars=60)
+    if panel.is_empty() or "close" not in panel.columns:
+        return panel, feature_ids
+
+    name_map = _load_name_map(_get_engine(request))
+    if not name_map.is_empty():
+        panel = panel.join(name_map, on="symbol", how="left")
+        panel = panel.filter(
+            (~pl.col("_is_bj").fill_null(False))
+            & (~pl.col("_is_st").fill_null(False))
+            & (~pl.col("_is_delisted").fill_null(False))
+        )
+    last_dates = sorted(panel["date"].unique().to_list())[-days:]
+    panel = panel.filter(pl.col("date").is_in(last_dates))
+    keep = ["symbol", "date", "close", *[c for c in feature_ids if c in panel.columns]]
+    return panel.select(keep), feature_ids
+
+
+class MlMiningModel(BaseModel):
+    days: int = Field(default=250, ge=120, le=500)
+    horizon: int = Field(default=5, ge=1, le=20)
+    train_window: int = Field(default=90, ge=40, le=180)
+    rebalance_days: int = Field(default=21, ge=10, le=60)
+    alpha: float | None = Field(default=1.0, ge=0.0, le=100.0)
+    top_n: int = Field(default=20, ge=5, le=50)
+
+
+@router.post("/ml-mining")
+def factor_ml_mining(request: Request, body: MlMiningModel):
+    """ML 因子挖掘: 岭回归 walk-forward 从现有量价因子合成预测因子。
+
+    用前 ML_FEATURE_COUNT 个量价因子做特征, 未来 horizon 日收益做标签, 滚动训练
+    岭回归 (零 sklearn), 产出 ML 合成因子; 做截面 Spearman IC 检验, 与基准因子
+    (momentum_20d) 对比。返回 ML 因子 IC/IR/t + 最新截面 top 标的。
+    """
+    panel, feature_ids = _load_ml_panel(request, body.days)
+    empty = {"data_date": None, "ml_ic": {}, "baseline_ic": {}, "top": [],
+             "params": body.model_dump(), "note": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    from app.strategy.ml_mining import synthesize_ml_factor, cross_section_ic
+
+    out = synthesize_ml_factor(
+        panel, feature_ids,
+        horizon=body.horizon, train_window=body.train_window,
+        rebalance_days=body.rebalance_days, alpha=body.alpha,
+    )
+    ml_ic = cross_section_ic(out, "_ml_factor", label_col="_label")
+
+    # 基准因子对比 (动量 20d)
+    baseline_ic = {}
+    if "momentum_20d" in out.columns:
+        baseline_ic = cross_section_ic(out, "momentum_20d", label_col="_label")
+
+    # 最新截面 top 标的 (按 ML 因子降序)
+    latest = out["date"].max()
+    cross = out.filter((pl.col("date") == latest) & pl.col("_ml_factor").is_not_null())
+    top = (
+        cross.sort("_ml_factor", descending=True)
+        .head(body.top_n)
+        .select(["symbol", "_ml_factor"])
+        .to_dicts()
+    )
+    name_map = _load_name_map(_get_engine(request))
+    sym2name: dict[str, str] = {}
+    if not name_map.is_empty():
+        sym2name = dict(zip(name_map["symbol"].to_list(), name_map["name"].to_list(), strict=False))
+    for t in top:
+        t["name"] = sym2name.get(t["symbol"], t["symbol"])
+        t["ml_score"] = round(float(t.pop("_ml_factor")), 6)
+
+    return {
+        "data_date": str(latest)[:10],
+        "ml_ic": ml_ic,
+        "baseline_ic": baseline_ic,
+        "top": top,
+        "n_features": len(feature_ids),
+        "params": body.model_dump(),
+        "note": (
+            f"岭回归 walk-forward 用 {len(feature_ids)} 个量价因子合成 ML 预测因子 "
+            f"(未来 {body.horizon} 日收益期望), 零 sklearn。截面 IC/IR/t 检验其预测力, "
+            "与 momentum_20d 基准对比。合成因子可纳入评分/组合。"
+        ),
+    }
+
+
+# ── 中高频标的产出: 日内微观结构选股 + Kelly 下单 + GARCH 风险 + HMM 择时 ──
+
+class IntradayModel(BaseModel):
+    lookback_days: int = Field(default=20, ge=10, le=60, description="动量/量比统计窗口 (交易日)")
+    top_n: int = Field(default=20, ge=5, le=50, description="入选标的数")
+    kelly_fraction: float = Field(default=0.5, ge=0.1, le=1.0, description="fractional Kelly 系数")
+    max_position: float = Field(default=0.15, ge=0.02, le=0.30, description="单票最大仓位上限")
+    min_amount: float = Field(default=5e7, ge=1e7, le=5e8, description="最小成交额门槛 (流动性过滤)")
+
+
+@router.get("/intraday")
+def factor_intraday(
+    request: Request,
+    lookback_days: int = Query(default=20, ge=10, le=60),
+    top_n: int = Query(default=20, ge=5, le=50),
+    kelly_fraction: float = Query(default=0.5, ge=0.1, le=1.0),
+    max_position: float = Query(default=0.15, ge=0.02, le=0.30),
+    min_amount: float = Query(default=5e7, ge=1e7, le=5e8),
+):
+    """中高频标的产出 — 日内微观结构选股 + Kelly 下单 + GARCH 风险 + HMM 择时。
+
+    流水线: 日线(动量/量比/流动性) + 分钟线(波动率/VWAP/收盘位置) 7 因子微观结构
+    打分 → 截面 z-score 加权 top N 入池 → 等权基准 + 单资产 Kelly edge 倾斜配权
+    → 横截面 GARCH 波动风险缩放 → HMM 市场状态总仓位预算。
+
+    返回: regime(HMM 状态) + candidates(top N 标的 + 仓位 + 诊断)。
+    """
+    from app.strategy.intraday_alpha import produce_intraday_candidates
+
+    data_dir = _data_dir(_get_engine(request))
+    if data_dir is None:
+        return {"data_date": None, "regime": {}, "candidates": [], "params": {}, "note": "数据目录不可用"}
+
+    out = produce_intraday_candidates(
+        data_dir,
+        lookback_days=lookback_days,
+        top_n=top_n,
+        kelly_fraction=kelly_fraction,
+        max_position=max_position,
+        min_amount=min_amount,
+    )
+
+    # 附加股票名称
+    name_map = _load_name_map(_get_engine(request))
+    sym2name: dict[str, str] = {}
+    if not name_map.is_empty():
+        sym2name = dict(zip(name_map["symbol"].to_list(), name_map["name"].to_list(), strict=False))
+    for c in out.get("candidates", []):
+        c["name"] = sym2name.get(c["symbol"], c["symbol"])
+
+    return out
+
+
+# ── 对冲产品: IC/IM 股指期货对冲 + BSM 期权尾部保护 + Copula 尾部相关性 ──
+
+@router.get("/hedge")
+def factor_hedge(
+    request: Request,
+    top_k: int = Query(default=30, ge=10, le=100, description="候选池大小"),
+    days: int = Query(default=250, ge=120, le=750, description="回看交易日数"),
+    preset: str | None = Query(default=None, description="权重方案"),
+    horizon_days: int = Query(default=30, ge=5, le=120, description="期权保护期限 (交易日)"),
+    confidence: float = Query(default=0.95, ge=0.90, le=0.99, description="VaR/CVaR 置信度"),
+):
+    """对冲产品 — 面向核心闭环组合的三类对冲工具。
+
+    1. IC/IM 股指期货对冲: 最小方差对冲比率做空指数, 净收益 = r_p - h*·r_m - 贴水。
+    2. 期权尾部保护: BSM 多档 OTM put 报价 + 保护前后 VaR/CVaR 对比。
+    3. Copula 尾部相关: 组合 vs 指数的 Kendall τ + t-copula 尾部相关 λ。
+
+    返回: {ic_im, tail_protection, tail_dependence, params}。
+    """
+    import numpy as np
+
+    from app.strategy.hedge_products import (
+        hedge_with_index,
+        tail_dependence_report,
+        tail_protection_report,
+    )
+
+    panel = _load_live_panel(request, days, preset)
+    empty = {
+        "ic_im": {}, "tail_protection": {}, "tail_dependence": {},
+        "params": {}, "note": "当前无可用因子数据",
+    }
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    inputs = _build_portfolio_inputs(panel, top_k)
+    returns_matrix = inputs["returns_matrix"]
+    if returns_matrix.shape[0] < 30 or returns_matrix.shape[1] < 3:
+        return {**empty, "note": "候选池样本不足"}
+
+    # 组合日收益 (等权 top_k 口径) + 净值序列
+    port_ret = np.nanmean(returns_matrix, axis=1)
+    dates = inputs["dates"]
+    nav = [{"date": d, "value": float(v)} for d, v in zip(dates, np.cumprod(1.0 + port_ret))]
+
+    result: dict = {"params": {"top_k": top_k, "days": days, "horizon_days": horizon_days, "confidence": confidence}}
+
+    # ── 1. IC/IM 股指期货对冲 ──
+    ic_im: dict = {}
+    for key, sym, disc in INDEX_HEDGE_SPECS:
+        idx_nav = _load_index_nav_aligned(request, sym, dates)
+        if idx_nav:
+            h = hedge_with_index(nav, idx_nav, discount_annual=disc)
+            ic_im[key] = {"symbol": sym, "discount_annual": disc, "metrics": h["metrics"]}
+    result["ic_im"] = ic_im
+
+    # ── 2. 期权尾部保护 ──
+    result["tail_protection"] = tail_protection_report(
+        port_ret, spot=1.0, horizon_days=horizon_days, confidence=confidence,
+    )
+
+    # ── 3. Copula 尾部相关 (组合 vs 指数, 统一「净值→diff 收益」对齐口径) ──
+    port_daily = np.diff(np.cumprod(1.0 + port_ret)) / np.cumprod(1.0 + port_ret)[:-1]
+    tail_dep: dict = {}
+    for key, sym, _disc in INDEX_HEDGE_SPECS:
+        idx_nav = _load_index_nav_aligned(request, sym, dates)
+        if not idx_nav:
+            continue
+        idx_vals = np.array([x["value"] for x in idx_nav], dtype=np.float64)
+        idx_daily = np.diff(idx_vals) / idx_vals[:-1]
+        tail_dep[key] = {
+            "symbol": sym,
+            **tail_dependence_report(port_daily, idx_daily),
+        }
+    result["tail_dependence"] = tail_dep
+
+    result["note"] = (
+        "对冲产品: IC/IM 股指期货对冲 (最小方差对冲比率做空指数, 贴水按年化摊销), "
+        "BSM 期权尾部保护 (多档 OTM put 锁定下行, 对比保护前后 VaR/CVaR), "
+        "Copula 尾部相关 (t-copula λ 度量极端行情组合同步暴跌程度)。"
+    )
+    return result
