@@ -3040,3 +3040,203 @@ def factor_healthz(request: Request):
             "running": bool(wd_thread is not None and wd_thread.is_alive()),
         },
     }
+
+
+@router.get("/attribution")
+def factor_attribution_endpoint(
+    request: Request,
+    days: int = Query(default=250, ge=60, le=750, description="回看交易日数"),
+    top_k: int = Query(default=30, ge=10, le=100, description="组合标的数 (评分选举入池)"),
+    preset: str | None = Query(default=None, description="权重方案"),
+    rebalance_days: int = Query(default=21, ge=5, le=60, description="调仓周期 (换手成本口径)"),
+):
+    """绩效归因: Brinson(行业配置/选择/交互) + 风格因子 + 换手成本。
+
+    1. Brinson: 组合=最新截面 top_k 等权, 基准=全市场等权, 按同花顺行业把区间超额收益
+       拆成配置效应(超配/低配) + 选择效应(行业内选股) + 交互效应。
+    2. 风格因子: 组合对 5 风格因子的截面暴露 × 因子多空收益(top20%−bottom20%)。
+    3. 换手成本: walk-forward 每 rebalance_days 重选 top_k, 平均单边换手率 → 年化成本。
+    """
+    import numpy as np
+
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+    from app.strategy.performance_attribution import (
+        brinson_attribution,
+        factor_attribution,
+    )
+
+    engine = _get_engine(request)
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)
+    names = _all_factor_names()
+    config = FactorBatchConfig(
+        factor_names=names, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    svc = FactorBacktestService(engine)
+    panel = svc._load_factor_panel(config, names, warmup_bars=60)
+
+    empty = {"brinson": {}, "factor": {}, "cost": {}, "params": {},
+             "note": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    panel = _join_event_series(engine, panel)
+    panel = _join_chip_series(engine, panel)
+
+    # 行业归属 (同花顺)
+    ind_map = _load_industry_map(engine)
+    if not ind_map.is_empty():
+        panel = panel.join(ind_map, on="symbol", how="left")
+
+    # 个股日收益 (T 日收盘 → T 日相对 T-1) + 次日收益 (T+1 持有, 供因子多空收益)
+    panel = panel.sort(["symbol", "date"]).with_columns([
+        (pl.col("close") / pl.col("close").shift(1).over("symbol") - 1.0).alias("ret"),
+        (pl.col("close").shift(-1).over("symbol") / pl.col("close") - 1.0).alias("next_ret"),
+    ])
+
+    # 基础 5 风格因子截面 z-score (反向取负号), 保留 z 列供风格归因
+    z_cols: list[str] = []
+    factor_labels: list[str] = []
+    style_score_cols: dict[str, str] = {}
+    for style, factors in STYLE_FACTORS:
+        z_style: list[str] = []
+        for f in factors:
+            if f not in panel.columns:
+                continue
+            z = f"_z_{f}"
+            base = (
+                (pl.col(f) - pl.col(f).mean().over("date")) / pl.col(f).std().over("date")
+            ).fill_nan(0.0).fill_null(0.0)
+            if f in REVERSE_FACTORS:
+                base = -base
+            panel = panel.with_columns(base.clip(-3.0, 3.0).alias(z))
+            z_cols.append(z)
+            factor_labels.append(f)
+            z_style.append(z)
+        if z_style:
+            scol = f"_score_{style}"
+            panel = panel.with_columns(
+                pl.mean_horizontal([pl.col(z) for z in z_style]).fill_null(0.0).alias(scol)
+            )
+            style_score_cols[style] = scol
+
+    # composite_score (基础风格按 preset 加权)
+    weights = _resolve_weights(preset)
+    composite = pl.lit(0.0)
+    for style, scol in style_score_cols.items():
+        composite = composite + pl.col(scol) * weights.get(style, 0.0)
+    panel = panel.with_columns(composite.alias("composite_score"))
+
+    dates_sorted = sorted(panel["date"].unique().to_list())
+    if len(dates_sorted) < 20:
+        return empty
+    latest = dates_sorted[-1]
+
+    # ── 1. Brinson 归因 (区间口径) ──
+    period = (
+        panel.group_by("symbol")
+        .agg([
+            pl.col("industry").first().alias("industry"),
+            ((pl.col("ret").fill_null(0.0) + 1.0).product() - 1.0).alias("period_ret"),
+        ])
+        .filter(pl.col("period_ret").is_not_null())
+    )
+    cross = (
+        panel.filter(pl.col("date") == latest)
+        .unique(subset=["symbol"], keep="last")
+        .sort("composite_score", descending=True, nulls_last=True)
+    )
+    top_symbols = cross.head(top_k)["symbol"].to_list()
+
+    port = period.filter(pl.col("symbol").is_in(top_symbols))
+    if port.height < 3 or period.height < 10:
+        return empty
+
+    brinson = brinson_attribution(
+        np.full(port.height, 1.0 / port.height),
+        port["period_ret"].to_numpy(),
+        port["industry"].fill_null("其他").to_list(),
+        np.full(period.height, 1.0 / period.height),
+        period["period_ret"].to_numpy(),
+        period["industry"].fill_null("其他").to_list(),
+    )
+
+    # ── 2. 风格因子归因 ──
+    top_cross = cross.filter(pl.col("symbol").is_in(top_symbols))
+    exposures: list[float] = []
+    factor_cum: list[float] = []
+    for z in z_cols:
+        exp = float(top_cross[z].fill_null(0.0).mean())
+        exposures.append(exp)
+        d = (
+            panel.select(["date", "next_ret", z])
+            .with_columns([
+                pl.col(z).rank(method="ordinal", descending=True).over("date").alias("_r"),
+                pl.len().over("date").alias("_n"),
+            ])
+        )
+        top_ret = (
+            d.filter(pl.col("_r") <= (pl.col("_n") * 0.2).floor())
+            .group_by("date").agg(pl.col("next_ret").mean().alias("t"))
+        )
+        bot_ret = (
+            d.filter(pl.col("_r") > (pl.col("_n") * 0.8).floor())
+            .group_by("date").agg(pl.col("next_ret").mean().alias("b"))
+        )
+        j = top_ret.join(bot_ret, on="date", how="inner")
+        cum = float(((j["t"] - j["b"]).fill_null(0.0) + 1.0).product() - 1.0) if j.height else 0.0
+        factor_cum.append(cum)
+    factor_rep = factor_attribution(
+        np.asarray(exposures, dtype=np.float64),
+        np.asarray(factor_cum, dtype=np.float64),
+        factor_labels,
+    )
+
+    # ── 3. 换手成本 (walk-forward) ──
+    rebalance_dates = dates_sorted[::rebalance_days]
+    if rebalance_dates[-1] != latest:
+        rebalance_dates = list(rebalance_dates) + [latest]
+    turnovers: list[float] = []
+    prev: set[str] = set()
+    for d in rebalance_dates:
+        cur = set(
+            panel.filter(pl.col("date") == d)
+            .unique(subset=["symbol"], keep="last")
+            .sort("composite_score", descending=True, nulls_last=True)
+            .head(top_k)["symbol"].to_list()
+        )
+        if prev and len(cur) == top_k:
+            turnovers.append((top_k - len(prev & cur)) / top_k)
+        prev = cur
+    avg_turnover = float(np.mean(turnovers)) if turnovers else 0.0
+
+    commission_rate, stamp_tax_rate = 0.0003, 0.0005
+    slippage_bps, impact_bps = 5.0, 10.0
+    rebalances_per_year = 252.0 / rebalance_days
+    single_cost = avg_turnover * (
+        2 * commission_rate + stamp_tax_rate + 2 * slippage_bps / 1e4 + impact_bps / 1e4
+    )
+    annual_cost = single_cost * rebalances_per_year
+
+    return {
+        "brinson": brinson,
+        "factor": factor_rep,
+        "cost": {
+            "avg_turnover": round(avg_turnover, 6),
+            "rebalances": len(turnovers),
+            "rebalances_per_year": round(rebalances_per_year, 2),
+            "single_cost_bps": round(single_cost * 1e4, 2),
+            "annual_cost_bps": round(annual_cost * 1e4, 2),
+            "annual_cost_pct": round(annual_cost, 6),
+            "commission_rate": commission_rate,
+            "stamp_tax_rate": stamp_tax_rate,
+            "slippage_bps": slippage_bps,
+            "impact_bps_per_turnover": impact_bps,
+        },
+        "params": {"days": days, "top_k": top_k, "preset": preset or DEFAULT_PRESET,
+                   "rebalance_days": rebalance_days},
+        "note": (
+            "Brinson 归因拆配置/选择/交互三效应 (组合=top_k 等权, 基准=全市场等权); "
+            "风格归因=组合因子暴露×因子多空收益; 换手成本=walk-forward 平均单边换手率折算年化成本。"
+        ),
+    }
