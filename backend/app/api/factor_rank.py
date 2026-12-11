@@ -3240,3 +3240,113 @@ def factor_attribution_endpoint(
             "风格归因=组合因子暴露×因子多空收益; 换手成本=walk-forward 平均单边换手率折算年化成本。"
         ),
     }
+
+
+@router.get("/risk-control")
+def factor_risk_control(
+    request: Request,
+    top_k: int = Query(default=30, ge=10, le=100, description="候选池大小"),
+    days: int = Query(default=250, ge=120, le=750, description="回看交易日数"),
+    preset: str | None = Query(default=None, description="权重方案"),
+    confidence: float = Query(default=0.95, ge=0.90, le=0.99, description="VaR/CVaR 置信度"),
+    max_single: float = Query(default=0.15, ge=0.05, le=0.50, description="单票仓位上限"),
+    max_sector: float = Query(default=0.30, ge=0.10, le=0.60, description="行业仓位上限"),
+    stop_loss_pct: float = Query(default=0.08, ge=0.02, le=0.30, description="固定止损比例"),
+    take_profit_pct: float = Query(default=0.20, ge=0.05, le=0.50, description="移动止盈激活线"),
+    trail_pct: float = Query(default=0.08, ge=0.02, le=0.30, description="跟踪回撤比例"),
+    drawdown_threshold: float = Query(default=0.10, ge=0.05, le=0.30, description="回撤熔断阈值"),
+):
+    """组合级风控 — VaR/CVaR + 回撤熔断 + 仓位/流动性约束 + 止损止盈。
+
+    组合 = 最新截面 top_k 等权 (评分选举入池)。返回:
+      var_cvar: 历史法/参数法 VaR + CVaR (日频与年化)
+      drawdown: 当前/最大回撤 + 熔断信号 + 建议敞口
+      position_limits: 单票/行业仓位超限明细
+      stop_take: 各持仓止损止盈触发状态
+    """
+    import numpy as np
+
+    from app.strategy.portfolio_risk import (
+        drawdown_circuit_breaker,
+        position_limit_check,
+        stop_take_trigger,
+        var_cvar_report,
+    )
+
+    panel = _load_live_panel(request, days, preset)
+    empty = {"var_cvar": {}, "drawdown": {}, "position_limits": {}, "stop_take": [],
+             "params": {}, "note": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    inputs = _build_portfolio_inputs(panel, top_k)
+    returns_matrix = inputs["returns_matrix"]
+    candidates = inputs["candidates"]
+    if returns_matrix.shape[0] < 30 or returns_matrix.shape[1] < 3:
+        return {**empty, "note": "候选池样本不足"}
+
+    # 等权组合日收益 + 净值
+    port_ret = np.nanmean(returns_matrix, axis=1)
+    nav = np.cumprod(1.0 + port_ret)
+
+    # ── 1. VaR/CVaR ──
+    var_cvar = var_cvar_report(port_ret, confidence)
+
+    # ── 2. 回撤熔断 ──
+    drawdown = drawdown_circuit_breaker(nav, drawdown_threshold)
+
+    # ── 3. 仓位限额 (等权 + 行业) ──
+    weights = np.full(len(candidates), 1.0 / len(candidates))
+    ind_map = _load_industry_map(_get_engine(request))
+    sector_map: dict[str, str] = {}
+    if not ind_map.is_empty():
+        sector_map = dict(zip(ind_map["symbol"].to_list(), ind_map["industry"].to_list(), strict=False))
+    pos_limits = position_limit_check(weights, candidates, sector_map, max_single, max_sector)
+
+    # ── 4. 止损止盈 (每只持仓: entry=区间首日 close, current=末日 close, hw=区间最高) ──
+    close_wide = (
+        panel.filter(pl.col("symbol").is_in(candidates))
+        .select(["date", "symbol", "close"])
+        .pivot(index="date", on="symbol", values="close")
+        .sort("date")
+    )
+    name_map = _load_name_map(_get_engine(request))
+    sym2name: dict[str, str] = {}
+    if not name_map.is_empty():
+        sym2name = dict(zip(name_map["symbol"].to_list(), name_map["name"].to_list(), strict=False))
+
+    stop_take: list[dict] = []
+    for c in candidates:
+        if c not in close_wide.columns:
+            continue
+        closes = close_wide[c].drop_nulls().to_numpy()
+        if closes.size < 2:
+            continue
+        entry = float(closes[0])
+        current = float(closes[-1])
+        hw = float(closes.max())
+        rep = stop_take_trigger(entry, current, hw, stop_loss_pct, take_profit_pct, trail_pct)
+        rep["symbol"] = c
+        rep["name"] = sym2name.get(c, c)
+        stop_take.append(rep)
+
+    n_triggered = sum(1 for s in stop_take if s["action"] != "hold")
+
+    return {
+        "var_cvar": var_cvar,
+        "drawdown": drawdown,
+        "position_limits": pos_limits,
+        "stop_take": stop_take,
+        "n_holdings": len(candidates),
+        "n_triggered": n_triggered,
+        "params": {
+            "top_k": top_k, "days": days, "preset": preset or DEFAULT_PRESET,
+            "confidence": confidence, "max_single": max_single, "max_sector": max_sector,
+            "stop_loss_pct": stop_loss_pct, "take_profit_pct": take_profit_pct,
+            "trail_pct": trail_pct, "drawdown_threshold": drawdown_threshold,
+        },
+        "note": (
+            "组合级风控: 历史/参数 VaR + CVaR、回撤熔断(建议敞口)、单票/行业仓位限额、"
+            "各持仓固定止损/移动止盈/跟踪止损触发状态。组合=top_k 等权。"
+        ),
+    }
