@@ -1229,7 +1229,10 @@ def factor_ic_factors(
         vy = (dy * dy).mean()
         return cov / (vx.sqrt() * vy.sqrt())
 
+    from app.strategy.stat_tests import benjamini_hochberg, holm_correction, ic_t_test
+
     out: list[dict] = []
+    p_list: list[float | None] = []
     for style, f in items:
         if f not in panel.columns:
             continue
@@ -1252,24 +1255,487 @@ def factor_ic_factors(
         series = series[np.isfinite(series)]
         rec: dict = {"style": style, "factor": f, "obs": int(series.size)}
         if series.size < 20:
-            rec.update({"ic_mean": None, "ic_std": None, "ic_ir": None, "ic_pos": None})
+            rec.update({"ic_mean": None, "ic_std": None, "ic_ir": None, "ic_pos": None,
+                        "t_stat": None, "p_value": None, "p_holm": None, "p_bh": None,
+                        "significant": None})
+            p_list.append(None)
         else:
             m = float(np.mean(series))
             s = float(np.std(series, ddof=1))
             ir = m / s if s > 1e-12 else 0.0
+            tt = ic_t_test(series)
             rec.update({
                 "ic_mean": round(m, 6),
                 "ic_std": round(s, 6),
                 "ic_ir": round(ir, 6),
                 "ic_pos": round(float((series > 0).mean()), 4),
+                "t_stat": round(tt["t_stat"], 4) if tt["t_stat"] is not None else None,
+                "p_value": round(tt["p_value"], 6) if tt["p_value"] is not None else None,
             })
+            p_list.append(tt["p_value"])
         out.append(rec)
+
+    # 多重检验校正（Holm / BH），只对有 p 值的因子
+    valid_idx = [i for i, p in enumerate(p_list) if p is not None]
+    if valid_idx:
+        p_arr = np.array([p_list[i] for i in valid_idx], dtype=np.float64)
+        holm = holm_correction(p_arr)
+        bh = benjamini_hochberg(p_arr)
+        for k, idx in enumerate(valid_idx):
+            out[idx]["p_holm"] = round(float(holm[k]), 6)
+            out[idx]["p_bh"] = round(float(bh[k]), 6)
+            out[idx]["significant"] = bool(holm[k] < 0.05)
 
     n_days = int(panel.select("date").unique().height)
     return {
         "days": n_days,
         "factors": out,
-        "note": "子因子级 IC 诊断：反向因子已取负号。ic_ir 稳定性(|>0.1 弱, >0.2 中, >0.3 强)、ic_pos 命中率(≈0.5 无方向)、ic_mean 强度。",
+        "note": "子因子级 IC 诊断：反向因子已取负号。t=IR·√n 正态近似双边 p 值；p_holm=Holm-Bonferroni(FWER)、p_bh=Benjamini-Hochberg(FDR) 多重检验校正；significant=Holm 校正后 p<0.05（防因子挖掘过拟合）。",
+    }
+
+
+@router.get("/factor-quality")
+def factor_quality(
+    request: Request,
+    days: int = Query(default=250, ge=30, le=750, description="回看交易日数"),
+):
+    """因子池低相关性诊断：因子截面暴露相关矩阵 + VIF 共线性检测。
+
+    多因子模型有效性的前提是因子间**低相关**——冗余因子不贡献增量 alpha，反而放大
+    估计误差与过拟合风险。本端点对可回测因子（5 基础风格 7 因子 + 事件 + 筹码）
+    做截面 z-score 后 pooled，输出：
+      correlation: 因子两两相关矩阵（|corr|>0.7 判高相关）
+      vif: 方差膨胀因子（>10 严重共线、>5 中等共线）
+      redundant_factors: 冗余/共线因子清单（供正交化或剔除）
+    反向因子已取负号后再算。
+    """
+    import numpy as np
+
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+    from app.strategy.factor_quality import factor_quality_report
+
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)
+    names = _all_factor_names()
+    config = FactorBatchConfig(
+        factor_names=names, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    svc = FactorBacktestService(_get_engine(request))
+    panel = svc._load_factor_panel(config, names, warmup_bars=60)
+    empty = {"days": 0, "n_samples": 0, "factors": [], "correlation": [],
+             "high_corr_pairs": [], "vif": [], "redundant_factors": [],
+             "conclusion": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    engine = _get_engine(request)
+    panel = _join_event_series(engine, panel)
+    panel = _join_chip_series(engine, panel)
+
+    # 可回测因子清单（5 基础风格 + 事件 + 筹码）
+    factor_items: list[tuple[str, str]] = []
+    for style, factors in STYLE_FACTORS:
+        for f in factors:
+            factor_items.append((style, f))
+    for style, factors in SNAPSHOT_STYLES:
+        if style in SERIES_SNAPSHOT_STYLES:
+            for f, _ in factors:
+                factor_items.append((style, f))
+
+    reverse_set = set(REVERSE_FACTORS)
+    for style, factors in SNAPSHOT_STYLES:
+        if style in SERIES_SNAPSHOT_STYLES:
+            for f, rev in factors:
+                if rev:
+                    reverse_set.add(f)
+
+    # 截面 z-score（反向取负号），pooled 成 (M, F) 矩阵
+    valid_items = [(style, f) for style, f in factor_items if f in panel.columns]
+    z_cols: list[str] = []
+    for style, f in valid_items:
+        z = f"_zq_{f}"
+        base = (
+            (pl.col(f) - pl.col(f).mean().over("date")) / pl.col(f).std().over("date")
+        ).fill_nan(0.0).fill_null(0.0)
+        if f in reverse_set:
+            base = -base
+        panel = panel.with_columns(base.clip(-3.0, 3.0).alias(z))
+        z_cols.append(z)
+
+    if len(z_cols) < 2:
+        return {**empty, "conclusion": "可回测因子不足 2 个，无法做相关性诊断"}
+
+    mat = panel.select(z_cols).to_numpy()
+    fnames = [f for _, f in valid_items]
+    rep = factor_quality_report(mat, fnames)
+
+    n_days = int(panel.select("date").unique().height)
+    return {
+        "days": n_days,
+        "n_samples": rep["n_samples"],
+        "factors": [{"style": s, "factor": f} for s, f in valid_items],
+        "correlation": rep["correlation"],
+        "high_corr_pairs": rep["high_corr_pairs"],
+        "vif": rep["vif"],
+        "redundant_factors": rep["redundant_factors"],
+        "conclusion": rep["conclusion"],
+        "note": "低相关性诊断：截面 z-score pooled 后算因子相关矩阵（|corr|>0.7 高相关）+ VIF（>10 严重共线/>5 中等共线）。反向因子已取负号。",
+    }
+
+
+@router.get("/factor-neutralize")
+def factor_neutralize(
+    request: Request,
+    days: int = Query(default=250, ge=30, le=750, description="回看交易日数"),
+):
+    """因子正交化 + β 中性化诊断：验证「低相关性」与「不过度依赖 β 但不脱离市场」。
+
+    1. 正交化：对截面 z-score 后的因子暴露做 Löwdin 对称正交化，对比前后
+       off-diagonal 平均 |相关|（越低越独立）。
+    2. β 暴露：每个因子 IC 序列对市场收益回归的斜率 β，正=顺β(涨市更强)、
+       负=逆β(跌市更强/与 β 相对向)。
+    3. β 中性化：IC 序列对市场回归取残差后 β 应≈0，验证剥离系统性暴露。
+    反向因子已取负号。β 由 IC 序列(因子方向性代理)对市场收益回归估计。
+    """
+    import numpy as np
+
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+    from app.strategy.factor_neutralize import (
+        factor_beta_exposure,
+        neutralize_returns,
+        symmetric_orthogonalize,
+    )
+    from app.strategy.factor_quality import factor_correlation_matrix
+
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)
+    names = _all_factor_names()
+    config = FactorBatchConfig(
+        factor_names=names, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    svc = FactorBacktestService(_get_engine(request))
+    panel = svc._load_factor_panel(config, names, warmup_bars=60)
+    empty = {"days": 0, "factors": [], "beta_exposure": [],
+             "orthogonalization": {}, "conclusion": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    engine = _get_engine(request)
+    panel = _join_event_series(engine, panel)
+    panel = _join_chip_series(engine, panel)
+    panel = panel.sort(["symbol", "date"]).with_columns(
+        (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
+    )
+
+    # 可回测因子清单 + 反向集合
+    factor_items: list[tuple[str, str]] = []
+    for style, factors in STYLE_FACTORS:
+        for f in factors:
+            factor_items.append((style, f))
+    for style, factors in SNAPSHOT_STYLES:
+        if style in SERIES_SNAPSHOT_STYLES:
+            for f, _ in factors:
+                factor_items.append((style, f))
+    reverse_set = set(REVERSE_FACTORS)
+    for style, factors in SNAPSHOT_STYLES:
+        if style in SERIES_SNAPSHOT_STYLES:
+            for f, rev in factors:
+                if rev:
+                    reverse_set.add(f)
+    valid_items = [(s, f) for s, f in factor_items if f in panel.columns]
+
+    # 市场收益（按 date 等权 next_ret）
+    mkt = (
+        panel.filter(pl.col("next_ret").is_not_null())
+        .group_by("date").agg(pl.col("next_ret").mean().alias("mkt_ret"))
+        .sort("date")
+    )
+
+    def _ic_col(f: str) -> str:
+        return f"_zn_{f}"
+
+    # 逐日 IC 序列（每因子一列），对齐到市场收益
+    ic_frames: dict[str, pl.DataFrame] = {}
+    for style, f in valid_items:
+        z = _ic_col(f)
+        base = (
+            (pl.col(f) - pl.col(f).mean().over("date")) / pl.col(f).std().over("date")
+        ).fill_nan(0.0).fill_null(0.0)
+        if f in reverse_set:
+            base = -base
+        tmp = panel.with_columns(base.alias(z))
+        dx = pl.col(z) - pl.col(z).mean()
+        dy = pl.col("next_ret") - pl.col("next_ret").mean()
+        ic = (
+            tmp.filter(pl.col("next_ret").is_not_null())
+            .group_by("date")
+            .agg(((dx * dy).mean() / ((dx * dx).mean().sqrt() * (dy * dy).mean().sqrt())).alias("ic"))
+            .sort("date")
+            .with_columns(pl.col("ic").fill_nan(0.0))
+            .drop_nulls(subset=["ic"])
+            .rename({"ic": f})
+        )
+        ic_frames[f] = ic
+
+    ic_df = ic_frames[valid_items[0][1]]
+    for style, f in valid_items[1:]:
+        ic_df = ic_df.join(ic_frames[f], on="date", how="inner")
+    ic_df = ic_df.join(mkt, on="date", how="inner")
+
+    ic_cols = [f for _, f in valid_items]
+    ic_mat = ic_df.select(ic_cols).to_numpy()
+    mkt_ret = ic_df["mkt_ret"].to_numpy()
+    # 防御：剔除任何含 NaN/Inf 的交易日（常数因子得分导致的 0/0 IC 已填 0）
+    mask = np.isfinite(ic_mat).all(axis=1) & np.isfinite(mkt_ret)
+    ic_mat = ic_mat[mask]
+    mkt_ret = mkt_ret[mask]
+
+    # β 暴露 + 中性化后 β（应≈0）
+    beta = factor_beta_exposure(ic_mat, mkt_ret)
+    resid, _ = neutralize_returns(ic_mat, mkt_ret)
+    beta_after = factor_beta_exposure(resid, mkt_ret)
+
+    # 正交化前后相关性（因子暴露层面）
+    z_cols: list[str] = []
+    for style, f in valid_items:
+        z = f"_zo_{f}"
+        base = (
+            (pl.col(f) - pl.col(f).mean().over("date")) / pl.col(f).std().over("date")
+        ).fill_nan(0.0).fill_null(0.0)
+        if f in reverse_set:
+            base = -base
+        panel = panel.with_columns(base.alias(z))
+        z_cols.append(z)
+    X = panel.select(z_cols).to_numpy()
+    corr_before = factor_correlation_matrix(X)
+    corr_after = factor_correlation_matrix(symmetric_orthogonalize(X))
+
+    def _offdiag_mean(c: np.ndarray) -> float:
+        F = c.shape[0]
+        off = c[~np.eye(F, dtype=bool)]
+        off = off[np.isfinite(off)]
+        return float(np.mean(np.abs(off))) if off.size else 0.0
+
+    beta_rows: list[dict] = []
+    n_counter = 0
+    for i, (style, f) in enumerate(valid_items):
+        b = float(beta[i])
+        if b < -0.05:
+            verdict = "逆β"
+            n_counter += 1
+        elif b > 0.05:
+            verdict = "顺β"
+        else:
+            verdict = "β中性"
+        beta_rows.append({"style": style, "factor": f, "beta": round(b, 4), "verdict": verdict})
+
+    before = _offdiag_mean(corr_before)
+    after = _offdiag_mean(corr_after)
+    conclusion = (
+        f"正交化使因子间平均|相关|从 {before:.4f} 降至 {after:.4f}；"
+        f"{n_counter} 个因子呈逆β（与β相对向），β 中性化后残差对市场 β≈0，"
+        f"证明可剥离系统性暴露、保留特质 alpha。"
+    )
+
+    return {
+        "days": int(ic_df.height),
+        "factors": [{"style": s, "factor": f} for s, f in valid_items],
+        "beta_exposure": beta_rows,
+        "beta_neutralized_check": {
+            "max_abs_beta_after": round(float(np.max(np.abs(beta_after))), 6),
+        },
+        "orthogonalization": {
+            "offdiag_corr_before": round(before, 4),
+            "offdiag_corr_after": round(after, 4),
+        },
+        "conclusion": conclusion,
+        "note": "β=因子IC序列对市场收益回归斜率(正=顺β/负=逆β)。中性化=IC对市场回归取残差。正交化=Löwdin对称正交化(协方差开方逆)。反向因子已取负号。",
+    }
+
+
+@router.get("/low-beta-pool")
+def factor_low_beta_pool(
+    request: Request,
+    days: int = Query(default=120, ge=60, le=250, description="β 回归回看交易日数"),
+    top_k: int = Query(default=30, ge=10, le=100, description="低β候选池大小"),
+    max_beta: float = Query(default=0.3, ge=-1.0, le=1.0, description="β 上限（选 β 低于该值的标的）"),
+):
+    """与β相对向的低β因子股票池：计算个股对市场的 β，选出低β/负β标的。
+
+    多因子模型要求「不过度依赖β但不脱离市场相关性」：低β股票池是与市场相对向的
+    防御腿，配合 IC/IM 股指期货对冲可构成市场中性组合（低β多头 + 指数空头）。
+    个股 β = Cov(r_i, r_m)/Var(r_m)，市场收益 = 全市场等权日收益。
+    """
+    import numpy as np
+
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)
+    names = _all_factor_names()
+    config = FactorBatchConfig(
+        factor_names=names, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    svc = FactorBacktestService(_get_engine(request))
+    panel = svc._load_factor_panel(config, names, warmup_bars=60)
+    empty = {"days": 0, "market": {}, "candidates": [], "beta_distribution": {},
+             "conclusion": "当前无可用数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    # 过滤北交所/ST/退市
+    name_map = _load_name_map(_get_engine(request))
+    if not name_map.is_empty():
+        panel = panel.join(name_map, on="symbol", how="left")
+        panel = panel.filter(
+            (~pl.col("_is_bj").fill_null(False))
+            & (~pl.col("_is_st").fill_null(False))
+            & (~pl.col("_is_delisted").fill_null(False))
+        )
+
+    # 只保留最后 days 个交易日
+    last_dates = sorted(panel["date"].unique().to_list())[-days:]
+    panel = panel.filter(pl.col("date").is_in(last_dates))
+
+    # 个股日收益 + 市场等权日收益
+    panel = panel.sort(["symbol", "date"]).with_columns(
+        (pl.col("close") / pl.col("close").shift(1).over("symbol") - 1.0).alias("ret")
+    )
+    mkt = panel.filter(pl.col("ret").is_not_null()).group_by("date").agg(
+        pl.col("ret").mean().alias("mkt_ret")
+    )
+    panel = panel.join(mkt, on="date", how="left")
+
+    # 个股 β = cov(ret, mkt_ret) / var(mkt_ret)（每只股票用自己的观测窗口）
+    stats = (
+        panel.filter(pl.col("ret").is_not_null() & pl.col("mkt_ret").is_not_null())
+        .group_by("symbol")
+        .agg([
+            ((pl.col("ret") - pl.col("ret").mean()) * (pl.col("mkt_ret") - pl.col("mkt_ret").mean())).sum().alias("cov_num"),
+            ((pl.col("mkt_ret") - pl.col("mkt_ret").mean()) ** 2).sum().alias("var_den"),
+            pl.col("ret").count().alias("obs"),
+        ])
+        .filter(pl.col("obs") >= 40)
+        .with_columns((pl.col("cov_num") / pl.col("var_den")).alias("beta"))
+        .filter(pl.col("beta").is_finite())
+    )
+
+    if stats.is_empty():
+        return {**empty, "conclusion": "β 回归样本不足"}
+
+    # 附加名称与行业
+    if not name_map.is_empty():
+        stats = stats.join(name_map.select(["symbol", "name"]), on="symbol", how="left")
+    industry = _load_industry_map(_get_engine(request))
+    if not industry.is_empty():
+        stats = stats.join(industry, on="symbol", how="left")
+
+    # β 截面分布
+    betas = stats["beta"].to_numpy()
+    beta_dist = {f"q{int(q * 100)}": round(float(np.quantile(betas, q)), 4)
+                 for q in (0.05, 0.25, 0.5, 0.75, 0.95)}
+
+    # 低β候选（β < max_beta），按 β 升序
+    low = stats.filter(pl.col("beta") < max_beta).sort("beta")
+    candidates: list[dict] = []
+    for row in low.head(top_k).iter_rows(named=True):
+        candidates.append({
+            "symbol": row["symbol"],
+            "name": row.get("name") or row["symbol"],
+            "industry": row.get("industry"),
+            "beta": round(float(row["beta"]), 4),
+            "obs": int(row["obs"]),
+        })
+
+    n_total = int(stats.height)
+    n_low = int(low.height)
+    conclusion = (
+        f"全市场 {n_total} 只个股完成 β 估计（中位 β={beta_dist['q50']}），"
+        f"β<{max_beta} 的低β/负β标的 {n_low} 只，输出前 {len(candidates)} 只与β相对向的候选，"
+        f"可配合 IC/IM 对冲构成市场中性组合。"
+    )
+
+    return {
+        "days": int(panel.select("date").unique().height),
+        "market": {"proxy": "全市场等权日收益", "median_beta": beta_dist["q50"]},
+        "candidates": candidates,
+        "beta_distribution": beta_dist,
+        "conclusion": conclusion,
+        "note": "个股β=Cov(r_i,r_m)/Var(r_m)，市场收益=全市场等权。低β池是与β相对向的防御腿，配合股指期货对冲形成市场中性。",
+    }
+
+
+@router.get("/backtest-robustness")
+def factor_backtest_robustness(
+    request: Request,
+    days: int = Query(default=250, ge=120, le=750, description="回看交易日数"),
+    top_k: int = Query(default=30, ge=10, le=100, description="候选池大小"),
+    preset: str | None = Query(default=None, description="权重方案"),
+    n_trials: int = Query(default=50, ge=1, le=1000, description="曾尝试的策略/参数组合数(DSR选择偏差惩罚)"),
+):
+    """回测稳健性检验：组合回放 Sharpe + PSR + Deflated Sharpe + bootstrap + 参数敏感性。
+
+    防过拟合三件套：
+    1. PSR: 观测 Sharpe 超越 0 的概率（含偏度/峰度修正）。
+    2. DSR: 考虑试了 n_trials 次的期望最大 Sharpe 后仍超越的概率（选择偏差惩罚）。
+    3. 参数敏感性: 不同调仓周期(5/10/21/42日)的 Sharpe 稳定性（极差越小越稳健）。
+    """
+    import numpy as np
+
+    from app.strategy import factor_live
+    from app.strategy.backtest_robustness import robustness_report, sharpe_ratio
+
+    panel = _load_live_panel(request, days, preset)
+    empty = {"days": 0, "robustness": {}, "sensitivity": [], "conclusion": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+
+    def _replay_rets(rb: int) -> np.ndarray:
+        r = factor_live.replay_long(
+            panel, top_n=top_k, rebalance_days=rb, holding_days=0, initial_cash=1_000_000.0,
+        )
+        nav = r.get("nav") or []
+        if len(nav) < 2:
+            return np.array([], dtype=np.float64)
+        v = np.array([x["value"] for x in nav], dtype=np.float64)
+        return np.diff(v) / v[:-1]
+
+    # 默认月频换仓回放 → 稳健性报告
+    rets = _replay_rets(21)
+    if rets.size < 30:
+        return {**empty, "conclusion": "回放样本不足"}
+
+    rep = robustness_report(rets, n_trials=n_trials)
+
+    # 参数敏感性：不同调仓周期
+    sensitivity: list[dict] = []
+    for rb in (5, 10, 21, 42):
+        rr = _replay_rets(rb)
+        if rr.size < 30:
+            continue
+        sr = sharpe_ratio(rr)
+        annual = float(np.prod(1.0 + rr)) - 1.0
+        sensitivity.append({
+            "rebalance_days": rb,
+            "sharpe": round(sr, 4),
+            "annual_return": round(annual, 4),
+            "n_days": int(rr.size),
+        })
+
+    sh_list = [s["sharpe"] for s in sensitivity]
+    sharpe_spread = round(max(sh_list) - min(sh_list), 4) if sh_list else None
+    conclusion = (
+        f"月频换仓 Sharpe={rep['sharpe']}，PSR={rep['psr_vs_zero']}，"
+        f"DSR={rep['dsr']['deflated_sr']}（{rep['verdict']}）；"
+        f"调仓周期敏感性 Sharpe 极差={sharpe_spread}，极差越小参数越稳健。"
+    )
+
+    return {
+        "days": int(rets.size),
+        "robustness": rep,
+        "sensitivity": sensitivity,
+        "conclusion": conclusion,
+        "note": "PSR=P(真实Sharpe>0)，DSR=P(真实Sharpe>E[最大Sharpe of n_trials次试验])。DSR≥0.95稳健、0.5~0.95一般、<0.5过拟合风险高。",
     }
 
 
@@ -2382,3 +2848,195 @@ def factor_hedge(
         "Copula 尾部相关 (t-copula λ 度量极端行情组合同步暴跌程度)。"
     )
     return result
+
+
+# ── 量化模块高可用深度自检 (第三阶段: 统计与计算机系统高可用) ──
+
+# 需要自检 import 的全部量化模块: 数学基础层 + 风险模型层 + 组合编排层 + 策略产出层。
+_QUANT_MODULES: list[str] = [
+    "app.quant",                       # 数学基础层总入口
+    "app.quant.covariance",            # 协方差收缩
+    "app.quant.markowitz",             # 均值方差
+    "app.quant.pca",                   # 主成分去噪
+    "app.quant.kelly",                 # 凯利配权
+    "app.quant.bsm",                   # BSM 期权定价
+    "app.quant.copula",                # Copula 尾部相关
+    "app.quant.cointegration",         # 协整/统计套利
+    "app.quant.garch",                 # GARCH 波动率
+    "app.quant.gbm",                   # GBM 几何布朗运动
+    "app.quant.hmm",                   # HMM 市场状态
+    "app.strategy.factor_quality",     # 因子低相关性诊断
+    "app.strategy.factor_neutralize",  # 正交化 + β 中性化
+    "app.strategy.stat_tests",         # IC 显著性 + 多重检验校正
+    "app.strategy.backtest_robustness",# DSR/PSR/bootstrap 稳健性
+    "app.strategy.ml_mining",          # ML 因子挖掘
+    "app.strategy.intraday_alpha",     # 中高频标的
+    "app.strategy.hedge_products",     # 对冲产品
+]
+
+# 数据新鲜度阈值 (自然日): 覆盖周末 + 法定节假日, 超过视作陈旧。
+_FRESH_OK_DAYS = 5
+_FRESH_STALE_DAYS = 15
+
+
+def _latest_partition_date(data_dir, name: str):
+    """目录下 date=YYYY-MM-DD 分区的最新日期 (datetime.date | None)。"""
+    from datetime import date as _date
+
+    if data_dir is None:
+        return None
+    d = data_dir / name
+    if not d.is_dir():
+        return None
+    latest: _date | None = None
+    for child in d.iterdir():
+        if child.is_dir() and child.name.startswith("date="):
+            try:
+                dt = _date.fromisoformat(child.name[len("date="):])
+            except ValueError:
+                continue
+            if latest is None or dt > latest:
+                latest = dt
+    return latest
+
+
+def _parquet_rows(path) -> int | None:
+    """parquet 行数 (scan 只统计不落内存, 失败返回 None)。"""
+    if path is None or not path.exists():
+        return None
+    try:
+        df = pl.scan_parquet(path).select(pl.len()).collect()
+        return int(df["len"][0]) if df.height else 0
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@router.get("/healthz")
+def factor_healthz(request: Request):
+    """量化实盘系统深度自检 (第三阶段: 计算机系统高可用)。
+
+    四层体检:
+      1. data_freshness — kline_daily / kline_index_daily 最新分区 vs 今日的滞后天数
+      2. data_integrity — 核心数据目录 (instruments/adj_factor/kline 分区/ext_data) 是否存在且非空
+      3. factor_panel   — 能否加载当日全市场基础因子面板 (截面上游可用性)
+      4. quant_modules  — 全部量化数学/风险/策略模块能否 import
+
+    status: healthy(全绿) / degraded(数据陈旧或某模块缺失, 服务仍可用) /
+            unhealthy(数据目录或因子面板不可用, 需立即处置)。
+    """
+    import importlib
+
+    from app.config import settings
+    from app.market_time import cn_now
+
+    engine = _get_engine(request)
+    data_dir = _data_dir(engine)
+    today = cn_today()
+
+    # ── 1. 数据新鲜度 ──
+    kline_latest = _latest_partition_date(data_dir, "kline_daily")
+    idx_latest = _latest_partition_date(data_dir, "kline_index_daily")
+
+    def _freshness(latest) -> dict:
+        if latest is None:
+            return {"latest": None, "lag_days": None, "state": "missing"}
+        lag = (today - latest).days
+        if lag <= _FRESH_OK_DAYS:
+            state = "ok"
+        elif lag <= _FRESH_STALE_DAYS:
+            state = "stale"
+        else:
+            state = "critical"
+        return {"latest": latest.isoformat(), "lag_days": lag, "state": state}
+
+    freshness = {
+        "kline_daily": _freshness(kline_latest),
+        "kline_index_daily": _freshness(idx_latest),
+    }
+
+    # ── 2. 数据完整性 ──
+    if data_dir is None:
+        integrity: dict = {"data_dir": None, "ok": False, "detail": {}}
+    else:
+        instruments = data_dir / "instruments" / "instruments.parquet"
+        adj_factor = data_dir / "adj_factor" / "all.parquet"
+        ext_data = data_dir / "ext_data"
+        kline_part = (
+            data_dir / "kline_daily" / f"date={kline_latest.isoformat()}" / "part.parquet"
+            if kline_latest else None
+        )
+        idx_part = (
+            data_dir / "kline_index_daily" / f"date={idx_latest.isoformat()}" / "part.parquet"
+            if idx_latest else None
+        )
+        detail = {
+            "instruments_rows": _parquet_rows(instruments),
+            "adj_factor_rows": _parquet_rows(adj_factor),
+            "kline_daily_latest_rows": _parquet_rows(kline_part),
+            "kline_index_daily_latest_rows": _parquet_rows(idx_part),
+            "ext_data_subdirs": (
+                len([c for c in ext_data.iterdir() if c.is_dir()]) if ext_data.is_dir() else 0
+            ),
+        }
+        integrity_ok = (
+            (detail["instruments_rows"] or 0) > 0
+            and (detail["adj_factor_rows"] or 0) > 0
+            and (detail["kline_daily_latest_rows"] or 0) > 0
+            and (detail["kline_index_daily_latest_rows"] or 0) > 0
+            and (detail["ext_data_subdirs"] or 0) >= 8
+        )
+        integrity = {"data_dir": str(data_dir), "ok": integrity_ok, "detail": detail}
+
+    # ── 3. 因子面板可用性 ──
+    panel_info: dict = {"ok": False, "n_symbols": 0, "n_factors": 0, "error": None}
+    try:
+        panel = _load_panel(engine)
+        if panel.is_empty() or "close" not in panel.columns:
+            panel_info["error"] = "empty panel"
+        else:
+            panel_info["ok"] = True
+            panel_info["n_symbols"] = int(panel["symbol"].n_unique())
+            panel_info["n_factors"] = int(panel.width)
+    except Exception as exc:  # noqa: BLE001
+        panel_info["error"] = f"{type(exc).__name__}: {exc}"
+
+    # ── 4. 量化模块导入状态 ──
+    modules: dict = {}
+    for name in _QUANT_MODULES:
+        try:
+            importlib.import_module(name)
+            modules[name] = True
+        except Exception as exc:  # noqa: BLE001
+            modules[name] = f"{type(exc).__name__}: {exc}"
+
+    # ── 判定 status ──
+    data_dir_ok = data_dir is not None and integrity.get("ok", False)
+    panel_ok = panel_info["ok"]
+    fresh_stale = any(
+        freshness[k]["state"] in ("stale", "critical", "missing")
+        for k in ("kline_daily", "kline_index_daily")
+    )
+    modules_ok = all(v is True for v in modules.values())
+
+    if not data_dir_ok or not panel_ok:
+        status = "unhealthy"
+    elif fresh_stale or not modules_ok:
+        status = "degraded"
+    else:
+        status = "healthy"
+
+    wd = getattr(request.app.state, "watchdog", None)
+    wd_thread = getattr(wd, "_thread", None)
+    return {
+        "status": status,
+        "time": cn_now().isoformat(),
+        "data_dir": str(data_dir) if data_dir else None,
+        "data_freshness": freshness,
+        "data_integrity": integrity,
+        "factor_panel": panel_info,
+        "quant_modules": modules,
+        "watchdog": {
+            "enabled": settings.watchdog_enabled,
+            "running": bool(wd_thread is not None and wd_thread.is_alive()),
+        },
+    }
