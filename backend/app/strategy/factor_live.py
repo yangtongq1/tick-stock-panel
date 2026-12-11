@@ -472,6 +472,133 @@ def trading_days_between(data_dir, start_iso: str | None, end_iso: str) -> int:
     return sum(1 for d in days if lo < d <= end_iso)
 
 
+def compute_rebalance_plan(
+    data_dir,
+    account_id: str,
+    target: list[dict],
+    *,
+    order_type: str | None = None,
+    size_value: float | None = None,
+    name_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """dry-run 调仓计划: 与 rebalance_account 同口径 diff, 但不下单, 仅供预览确认。
+
+    target: 按综合分降序的当日截面 [{symbol, name?, close?}, ...], 有效目标 = 前 top_n。
+    返回 {account, target, sells, buys, holds, summary, errors}:
+      - sells: [{symbol, name, qty, ref_price, est_proceeds, reason}]   (跌出目标 → 全平)
+      - buys:  [{symbol, name, qty, amount, ref_price, reason}]         (新进目标 → 按金额折算)
+      - holds: [{symbol, name, qty, reason}]                            (目标内 / 持有期未满 / 无可卖 / 超换仓上限)
+      - summary: {sell_count, buy_count, hold_count, sell_value, buy_value, est_turnover}
+    与真实下单口径一致: 卖出受 holding_days/max_switches/sell_capacity 约束,
+    买入按 qty_from_amount(size_value) 折算、受 max_switches 约束。
+    """
+    from app.strategy import paper
+
+    cfg = load_live_config(data_dir, account_id) or DEFAULT_LIVE_CONFIG.copy()
+    top_n = int(cfg.get("top_n", 10))
+    holding_days = int(cfg.get("holding_days", 0))
+    ot = order_type or cfg.get("order_type", "next_open")
+    sz = size_value if size_value is not None else float(cfg.get("size_value", 50000.0))
+    max_switches = int(cfg.get("max_switches", 0) or 0)
+
+    target_symbols = [str(t["symbol"]) for t in target[:top_n]]
+    target_set = set(target_symbols)
+    ref_prices = {str(t["symbol"]): float(t.get("close") or 0.0) for t in target[:top_n]}
+
+    positions = paper.load_positions(data_dir, account_id)
+    today = datetime.now().date().isoformat()
+    name_map = name_map or {}
+
+    sells: list[dict] = []
+    buys: list[dict] = []
+    holds: list[dict] = []
+    errors: list[str] = []
+
+    # ── 卖出计划: 不在目标组合、持有期已满 (受 max_switches 上限约束) ──
+    sell_count = 0
+    sell_value = 0.0
+    for sym, pos in positions.items():
+        qty = float(pos.get("qty", 0))
+        if qty <= 0:
+            continue
+        if sym in target_set:
+            holds.append({"symbol": sym, "name": name_map.get(sym, sym), "qty": qty, "reason": "目标内, 保留"})
+            continue
+        if holding_days > 0:
+            lots = [l for l in pos.get("lots", []) if float(l.get("qty", 0)) > 0]
+            buy_date = min((l.get("date", "") for l in lots if l.get("date")), default="")
+            if buy_date and _days_since(buy_date, today) < holding_days:
+                holds.append({"symbol": sym, "name": name_map.get(sym, sym), "qty": qty, "reason": f"持有期未满 ({holding_days} 天)"})
+                continue
+        if max_switches > 0 and sell_count >= max_switches:
+            holds.append({"symbol": sym, "name": name_map.get(sym, sym), "qty": qty, "reason": "超出单次换仓上限"})
+            continue
+        cap = paper.sell_capacity(data_dir, sym, account_id)
+        if cap is None or cap[0] <= 0:
+            holds.append({"symbol": sym, "name": name_map.get(sym, sym), "qty": qty, "reason": "无可卖数量 (T+1/已挂单)"})
+            continue
+        ref = ref_prices.get(sym) or float(pos.get("avg_cost", 0) or 0)
+        sell_qty = int(cap[0])
+        est = sell_qty * ref
+        sells.append({
+            "symbol": sym,
+            "name": name_map.get(sym, sym),
+            "qty": sell_qty,
+            "ref_price": round(ref, 4),
+            "est_proceeds": round(est, 2),
+            "reason": "跌出目标组合",
+        })
+        sell_value += est
+        sell_count += 1
+
+    # ── 买入计划: 目标中未持仓 (受 max_switches 上限约束) ──
+    held = set(positions.keys())
+    bought: set[str] = set()
+    buy_count = 0
+    buy_value = 0.0
+    for sym in target_symbols:
+        if max_switches > 0 and buy_count >= max_switches:
+            break
+        if sym in held or sym in bought:
+            continue
+        price = ref_prices.get(sym, 0.0)
+        if price <= 0:
+            errors.append(f"买 {sym}: 无参考价")
+            continue
+        qty = paper.qty_from_amount(sz, price)
+        if qty <= 0:
+            errors.append(f"买 {sym}: 金额不足以买一手")
+            continue
+        buys.append({
+            "symbol": sym,
+            "name": name_map.get(sym, sym),
+            "qty": qty,
+            "amount": round(sz, 2),
+            "ref_price": round(price, 4),
+            "reason": "新进目标组合",
+        })
+        buy_value += qty * price
+        bought.add(sym)
+        buy_count += 1
+
+    return {
+        "account": account_id,
+        "target": target_symbols,
+        "sells": sells,
+        "buys": buys,
+        "holds": holds,
+        "summary": {
+            "sell_count": len(sells),
+            "buy_count": len(buys),
+            "hold_count": len(holds),
+            "sell_value": round(sell_value, 2),
+            "buy_value": round(buy_value, 2),
+            "est_turnover": round((sell_value + buy_value) / 2.0, 2),
+        },
+        "errors": errors,
+    }
+
+
 def rebalance_account(
     data_dir,
     account_id: str,

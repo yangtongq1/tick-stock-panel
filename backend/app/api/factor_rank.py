@@ -2135,6 +2135,51 @@ def factor_live_stop(request: Request, account: str = Query(...)):
     return {"account": account, "enabled": False}
 
 
+@router.get("/live/plan")
+def factor_live_plan(request: Request, account: str = Query(...)):
+    """策略驱动调仓计划预览 (dry-run, 不下单)。
+
+    对指定账户按当日截面综合分重算目标组合, 与当前持仓 diff, 输出
+    sells/buys/holds + summary (换手金额/数量), 供前端确认后再决定是否执行。
+    """
+    from app.strategy import factor_live
+    from app.strategy import paper
+
+    data_dir = request.app.state.repo.store.data_dir
+    try:
+        account = paper.validate_account_id(account)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    cfg = factor_live.load_live_config(data_dir, account)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"账户 {account} 未绑定因子策略")
+
+    # 当日目标组合 (与 daily_pipeline 调仓同一截面来源)
+    preset = cfg.get("preset") or DEFAULT_PRESET
+    top_n = int(cfg.get("top_n", 10))
+    target = _live_top_cross_section(_get_engine(request), preset, top_n)
+
+    # 股票名称映射 (补全 target 自带名称之外的持仓标的名称)
+    name_map = _load_name_map(_get_engine(request))
+    sym2name: dict[str, str] = {}
+    if not name_map.is_empty():
+        sym2name = dict(zip(name_map["symbol"].to_list(), name_map["name"].to_list(), strict=False))
+    for t in target:
+        sym2name.setdefault(str(t["symbol"]), str(t.get("name") or t["symbol"]))
+
+    plan = factor_live.compute_rebalance_plan(data_dir, account, target, name_map=sym2name)
+    plan["config"] = {
+        "preset": preset,
+        "top_n": top_n,
+        "rebalance_days": cfg.get("rebalance_days"),
+        "holding_days": cfg.get("holding_days"),
+        "size_value": cfg.get("size_value"),
+        "max_switches": cfg.get("max_switches"),
+    }
+    return plan
+
+
 # ── 宏观流动性 (东财 datacenter 月频报表, 经本地 aksource /macro) ──────────
 # 宏观流动性不是截面因子 (无法给单只股票打 z-score), 而是「市场 beta / 风格切换」
 # 的择时参考: M2 同比加速 (放水) 通常利好权益 (风险偏好抬升、估值扩张), M2 收紧
