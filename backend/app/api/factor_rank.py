@@ -3395,3 +3395,109 @@ def factor_risk_control(
             "各持仓固定止损/移动止盈/跟踪止损触发状态。组合=top_k 等权。"
         ),
     }
+
+
+# ---------------------------------------------------------------------------
+# Alpha101 因子库 (WorldQuant 101 Formulaic Alphas)
+# ---------------------------------------------------------------------------
+@router.get("/alpha101")
+def alpha101_catalog():
+    """Alpha101 因子元数据清单 (id/name/formula/needs_industry)。"""
+    from app.strategy.alpha101 import alpha101_metadata
+
+    return {"count": 101, "factors": alpha101_metadata()}
+
+
+@router.get("/alpha101/values")
+def alpha101_values(
+    request: Request,
+    factor_ids: str | None = Query(default=None, description="逗号分隔因子 id, 默认全部"),
+    days: int = Query(default=300, ge=60, le=600, description="面板回看交易日数"),
+    top_k: int = Query(default=0, ge=0, le=2000, description="按综合得分返回前 N (0=全部)"),
+):
+    """计算最新一期截面 Alpha101 因子值。
+
+    加载基础价量面板 (open/high/low/close/volume/amount/turnover_rate) 并按需补算
+    vwap/returns, 行业中性化因子 (19 个) 仅在存在行业归属时计算。每个因子给出原始值
+    与截面 rank(0,1]; 综合得分 = 各因子截面 z-score 等权平均 (方向以 IC 诊断为准, 此处
+    未翻转符号, 仅作因子暴露合成参考)。
+    """
+    from app.backtest.engine import history_load_start
+    from app.strategy.alpha101 import (
+        ALPHA101,
+        compute_alpha101,
+        alpha101_metadata,
+    )
+
+    ids: list[int] | None = None
+    if factor_ids:
+        ids = [int(x) for x in factor_ids.split(",") if x.strip().isdigit()]
+
+    engine = _get_engine(request)
+    today = cn_today()
+    start = history_load_start(engine, today, "stock", bars=days, minimum_days=400)
+    cols = ["symbol", "date", "open", "high", "low", "close", "volume", "amount", "turnover_rate"]
+    panel = engine.load_panel(None, start, today, columns=cols, asset_type="stock")
+    if panel.is_empty():
+        return {"latest_date": None, "factors": [], "rows": []}
+
+    panel = panel.sort(["symbol", "date"])
+
+    # 行业归属 (行业中性化因子需要)
+    industry_map = _load_industry_map(engine)
+    if not industry_map.is_empty():
+        panel = panel.join(industry_map, on="symbol", how="left")
+
+    computed = compute_alpha101(panel, factor_ids=ids)
+    factor_cols = [c for c in computed.columns if c.startswith("alpha101")]
+    if not factor_cols:
+        return {"latest_date": None, "factors": [], "rows": []}
+
+    latest = computed.filter(pl.col("date") == pl.col("date").max())
+
+    # 每个因子截面 rank(0,1] + z-score
+    rank_exprs = [
+        (pl.col(c).rank(method="average") / pl.len()).over("date").alias(f"{c}_rank")
+        for c in factor_cols
+    ]
+    z_exprs = [
+        ((pl.col(c) - pl.col(c).mean()) / pl.col(c).std(ddof=0)).over("date").alias(f"{c}_z")
+        for c in factor_cols
+    ]
+    latest = latest.with_columns(rank_exprs + z_exprs)
+
+    # 综合得分 = 各因子 z-score 等权平均
+    z_cols = [f"{c}_z" for c in factor_cols]
+    if z_cols:
+        latest = latest.with_columns(pl.mean_horizontal(z_cols).alias("score"))
+
+    name_map = _load_name_map(engine)
+    if not name_map.is_empty():
+        latest = latest.join(name_map.select(["symbol", "name"]), on="symbol", how="left")
+    if "name" not in latest.columns:
+        latest = latest.with_columns(pl.col("symbol").alias("name"))
+
+    latest = latest.sort("score", descending=True, nulls_last=True)
+    if top_k and top_k > 0:
+        latest = latest.head(top_k)
+
+    factor_meta = {f["name"]: f for f in alpha101_metadata() if f["name"] in factor_cols}
+    rows = []
+    for row in latest.iter_rows(named=True):
+        vals = {c: row[c] for c in factor_cols}
+        ranks = {c: row[f"{c}_rank"] for c in factor_cols}
+        rows.append({
+            "symbol": row["symbol"],
+            "name": row["name"],
+            "industry": row.get("industry"),
+            "score": row.get("score"),
+            "values": vals,
+            "ranks": ranks,
+        })
+
+    return {
+        "latest_date": str(latest["date"][0]) if latest.height else None,
+        "factors": [factor_meta[c] for c in factor_cols],
+        "rows": rows,
+        "note": "values=因子原始值(行业因子已中性化); ranks=截面百分位(0,1]; score=各因子截面z-score等权平均(方向未定,仅作暴露合成参考)。",
+    }
