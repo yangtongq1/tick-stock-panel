@@ -1570,6 +1570,42 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
         replace_existing=True,
     )
 
+    # 盘后: 全市场人气排名历史回补 (东财 emappdata getHisList/getHisProfileList)。
+    # 独立脚本 symbol 展开型落盘 (非按日查询接口, 无法走 ext_pull 的 date_param 模式),
+    # 幂等可重跑 — 新交易日自动拉当日全市场排名, 缺失股票自动补漏。
+    def _backfill_stock_rank():
+        import subprocess
+        import sys
+
+        root = Path(repo.store.data_dir).parent
+        script = root / "backend" / "scripts" / "backfill_stock_rank.py"
+        if not script.exists():
+            logger.warning("backfill_stock_rank.py 不存在: %s", script)
+            return
+        try:
+            r = subprocess.run(
+                [sys.executable, str(script), "--workers", "12"],
+                cwd=str(root), capture_output=True, text=True, timeout=900,
+            )
+            tail = (r.stdout or "").strip().splitlines()
+            last = tail[-1] if tail else ""
+            if r.returncode != 0:
+                logger.warning("backfill_stock_rank 失败: %s", (r.stderr or r.stdout or "")[-400:])
+            else:
+                logger.info("backfill_stock_rank 完成: %s", last[-300:])
+        except Exception as e:  # noqa: BLE001 — 独立任务, 失败不拖累主管道
+            logger.warning("backfill_stock_rank 异常: %s", e)
+
+    scheduler.add_job(
+        _backfill_stock_rank,
+        trigger=CronTrigger(day_of_week="mon-fri",
+                            hour=19, minute=30,
+                            timezone="Asia/Shanghai"),
+        id="backfill_stock_rank",
+        misfire_grace_time=7200,
+        replace_existing=True,
+    )
+
     # 定时复盘 (AI 大盘复盘报告): 工作日到点自动生成并归档。
     # 默认关闭 —— 仅当用户在复盘页开启时才注册 job。
     # 复用 recap_market_once(非流式) + market_recap_reports.save_report(落盘)。

@@ -1,0 +1,1700 @@
+{
+  "source": "alpha191_ic_check",
+  "universe": "5611 symbols x 263 trading days",
+  "label": "next_ret (close.shift(-1)/close - 1)",
+  "min_abs_ic": 0.003,
+  "factors": {
+    "15": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.051797,
+      "ic_ir": 0.4496,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": false
+    },
+    "33": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.065801,
+      "ic_ir": 0.449,
+      "obs": 22,
+      "flipped": false,
+      "uncertain": false
+    },
+    "146": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.018809,
+      "ic_ir": 0.2449,
+      "obs": 242,
+      "flipped": false,
+      "uncertain": false
+    },
+    "154": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.012509,
+      "ic_ir": 0.1797,
+      "obs": 64,
+      "flipped": false,
+      "uncertain": false
+    },
+    "76": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.009291,
+      "ic_ir": 0.1737,
+      "obs": 242,
+      "flipped": false,
+      "uncertain": false
+    },
+    "26": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.027758,
+      "ic_ir": 0.1727,
+      "obs": 28,
+      "flipped": false,
+      "uncertain": false
+    },
+    "178": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.010555,
+      "ic_ir": 0.1628,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": false
+    },
+    "65": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.024992,
+      "ic_ir": 0.1572,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": false
+    },
+    "107": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.015002,
+      "ic_ir": 0.1353,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": false
+    },
+    "114": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.007681,
+      "ic_ir": 0.1302,
+      "obs": 256,
+      "flipped": false,
+      "uncertain": false
+    },
+    "85": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.009363,
+      "ic_ir": 0.1037,
+      "obs": 224,
+      "flipped": false,
+      "uncertain": false
+    },
+    "8": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.015871,
+      "ic_ir": 0.1014,
+      "obs": 258,
+      "flipped": false,
+      "uncertain": false
+    },
+    "86": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.009947,
+      "ic_ir": 0.1004,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": false
+    },
+    "34": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.015206,
+      "ic_ir": 0.0944,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": false
+    },
+    "37": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.014187,
+      "ic_ir": 0.0929,
+      "obs": 247,
+      "flipped": false,
+      "uncertain": false
+    },
+    "130": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.001603,
+      "ic_ir": 0.0892,
+      "obs": 254,
+      "flipped": false,
+      "uncertain": true
+    },
+    "140": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.010147,
+      "ic_ir": 0.0873,
+      "obs": 255,
+      "flipped": false,
+      "uncertain": false
+    },
+    "92": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.010589,
+      "ic_ir": 0.0866,
+      "obs": 258,
+      "flipped": false,
+      "uncertain": false
+    },
+    "182": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.01646,
+      "ic_ir": 0.0821,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": false
+    },
+    "121": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.010815,
+      "ic_ir": 0.0813,
+      "obs": 183,
+      "flipped": false,
+      "uncertain": false
+    },
+    "18": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.012774,
+      "ic_ir": 0.0794,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": false
+    },
+    "46": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.012982,
+      "ic_ir": 0.0783,
+      "obs": 239,
+      "flipped": false,
+      "uncertain": false
+    },
+    "162": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.010653,
+      "ic_ir": 0.077,
+      "obs": 250,
+      "flipped": false,
+      "uncertain": false
+    },
+    "98": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.007481,
+      "ic_ir": 0.0748,
+      "obs": 259,
+      "flipped": false,
+      "uncertain": false
+    },
+    "45": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.010412,
+      "ic_ir": 0.0679,
+      "obs": 99,
+      "flipped": false,
+      "uncertain": false
+    },
+    "20": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.01006,
+      "ic_ir": 0.0643,
+      "obs": 256,
+      "flipped": false,
+      "uncertain": false
+    },
+    "19": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.009369,
+      "ic_ir": 0.0618,
+      "obs": 256,
+      "flipped": false,
+      "uncertain": false
+    },
+    "131": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.007149,
+      "ic_ir": 0.0589,
+      "obs": 179,
+      "flipped": false,
+      "uncertain": false
+    },
+    "14": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.00672,
+      "ic_ir": 0.0577,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": false
+    },
+    "87": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.006541,
+      "ic_ir": 0.0563,
+      "obs": 252,
+      "flipped": false,
+      "uncertain": false
+    },
+    "39": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.008994,
+      "ic_ir": 0.0562,
+      "obs": 253,
+      "flipped": false,
+      "uncertain": false
+    },
+    "77": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.004706,
+      "ic_ir": 0.0532,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": false
+    },
+    "61": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.006476,
+      "ic_ir": 0.0525,
+      "obs": 250,
+      "flipped": false,
+      "uncertain": false
+    },
+    "68": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.002004,
+      "ic_ir": 0.0487,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": true
+    },
+    "38": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.003287,
+      "ic_ir": 0.0464,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": false
+    },
+    "44": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004516,
+      "ic_ir": 0.0454,
+      "obs": 248,
+      "flipped": false,
+      "uncertain": false
+    },
+    "89": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.005009,
+      "ic_ir": 0.0419,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": false
+    },
+    "28": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.005783,
+      "ic_ir": 0.0397,
+      "obs": 254,
+      "flipped": false,
+      "uncertain": false
+    },
+    "9": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.001462,
+      "ic_ir": 0.038,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": true
+    },
+    "78": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.005467,
+      "ic_ir": 0.0378,
+      "obs": 240,
+      "flipped": false,
+      "uncertain": false
+    },
+    "103": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004766,
+      "ic_ir": 0.0373,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": false
+    },
+    "24": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004286,
+      "ic_ir": 0.0345,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": false
+    },
+    "115": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.002102,
+      "ic_ir": 0.0331,
+      "obs": 224,
+      "flipped": false,
+      "uncertain": true
+    },
+    "191": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003905,
+      "ic_ir": 0.0329,
+      "obs": 239,
+      "flipped": false,
+      "uncertain": false
+    },
+    "113": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.00189,
+      "ic_ir": 0.0306,
+      "obs": 238,
+      "flipped": false,
+      "uncertain": true
+    },
+    "91": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.003944,
+      "ic_ir": 0.0305,
+      "obs": 219,
+      "flipped": false,
+      "uncertain": false
+    },
+    "186": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.002695,
+      "ic_ir": 0.0303,
+      "obs": 238,
+      "flipped": false,
+      "uncertain": true
+    },
+    "167": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004121,
+      "ic_ir": 0.0273,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": false
+    },
+    "93": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004332,
+      "ic_ir": 0.0256,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": false
+    },
+    "160": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004251,
+      "ic_ir": 0.0249,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": false
+    },
+    "161": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003951,
+      "ic_ir": 0.0238,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": false
+    },
+    "63": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003427,
+      "ic_ir": 0.023,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": false
+    },
+    "7": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.001829,
+      "ic_ir": 0.0223,
+      "obs": 259,
+      "flipped": false,
+      "uncertain": true
+    },
+    "174": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003656,
+      "ic_ir": 0.0223,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": false
+    },
+    "175": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003529,
+      "ic_ir": 0.0219,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": false
+    },
+    "126": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003002,
+      "ic_ir": 0.0218,
+      "obs": 262,
+      "flipped": false,
+      "uncertain": false
+    },
+    "153": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003146,
+      "ic_ir": 0.0218,
+      "obs": 239,
+      "flipped": false,
+      "uncertain": false
+    },
+    "106": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.0028,
+      "ic_ir": 0.0215,
+      "obs": 242,
+      "flipped": false,
+      "uncertain": true
+    },
+    "189": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.002966,
+      "ic_ir": 0.0191,
+      "obs": 252,
+      "flipped": false,
+      "uncertain": true
+    },
+    "173": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.002495,
+      "ic_ir": 0.0182,
+      "obs": 262,
+      "flipped": false,
+      "uncertain": true
+    },
+    "150": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.002455,
+      "ic_ir": 0.0173,
+      "obs": 262,
+      "flipped": false,
+      "uncertain": true
+    },
+    "41": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.002306,
+      "ic_ir": 0.0163,
+      "obs": 255,
+      "flipped": false,
+      "uncertain": true
+    },
+    "181": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.002244,
+      "ic_ir": 0.0148,
+      "obs": 223,
+      "flipped": false,
+      "uncertain": true
+    },
+    "12": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.001867,
+      "ic_ir": 0.0143,
+      "obs": 253,
+      "flipped": false,
+      "uncertain": true
+    },
+    "137": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.001338,
+      "ic_ir": 0.0129,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": true
+    },
+    "79": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.001784,
+      "ic_ir": 0.0117,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": true
+    },
+    "2": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.001502,
+      "ic_ir": 0.0115,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": true
+    },
+    "157": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.001434,
+      "ic_ir": 0.0112,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": true
+    },
+    "55": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.001393,
+      "ic_ir": 0.0107,
+      "obs": 242,
+      "flipped": false,
+      "uncertain": true
+    },
+    "172": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.000855,
+      "ic_ir": 0.0102,
+      "obs": 244,
+      "flipped": false,
+      "uncertain": true
+    },
+    "187": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.001476,
+      "ic_ir": 0.0092,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": true
+    },
+    "50": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.001201,
+      "ic_ir": 0.0085,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": true
+    },
+    "51": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.001201,
+      "ic_ir": 0.0085,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": true
+    },
+    "116": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.00092,
+      "ic_ir": 0.0071,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": true
+    },
+    "67": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.000706,
+      "ic_ir": 0.0047,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": true
+    },
+    "151": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.000522,
+      "ic_ir": 0.0042,
+      "obs": 242,
+      "flipped": false,
+      "uncertain": true
+    },
+    "6": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.0004,
+      "ic_ir": 0.0033,
+      "obs": 258,
+      "flipped": false,
+      "uncertain": true
+    },
+    "110": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.000483,
+      "ic_ir": 0.0033,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": true
+    },
+    "57": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.000422,
+      "ic_ir": 0.0028,
+      "obs": 254,
+      "flipped": false,
+      "uncertain": true
+    },
+    "138": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.000225,
+      "ic_ir": 0.0014,
+      "obs": 240,
+      "flipped": false,
+      "uncertain": true
+    },
+    "183": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 0.000147,
+      "ic_ir": 0.0011,
+      "obs": 193,
+      "flipped": false,
+      "uncertain": true
+    },
+    "164": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": 6.5e-05,
+      "ic_ir": 0.0004,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": true
+    },
+    "3": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -7.7e-05,
+      "ic_ir": -0.0007,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": true
+    },
+    "112": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.000241,
+      "ic_ir": -0.0016,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": true
+    },
+    "54": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.0004,
+      "ic_ir": -0.0019,
+      "obs": 253,
+      "flipped": false,
+      "uncertain": true
+    },
+    "56": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.000312,
+      "ic_ir": -0.0031,
+      "obs": 193,
+      "flipped": false,
+      "uncertain": true
+    },
+    "142": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.000676,
+      "ic_ir": -0.0061,
+      "obs": 239,
+      "flipped": false,
+      "uncertain": true
+    },
+    "152": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.000984,
+      "ic_ir": -0.0072,
+      "obs": 226,
+      "flipped": false,
+      "uncertain": true
+    },
+    "147": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.000963,
+      "ic_ir": -0.0074,
+      "obs": 240,
+      "flipped": false,
+      "uncertain": true
+    },
+    "169": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.000934,
+      "ic_ir": -0.008,
+      "obs": 235,
+      "flipped": false,
+      "uncertain": true
+    },
+    "49": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.001271,
+      "ic_ir": -0.009,
+      "obs": 251,
+      "flipped": false,
+      "uncertain": true
+    },
+    "88": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.00207,
+      "ic_ir": -0.0121,
+      "obs": 242,
+      "flipped": false,
+      "uncertain": true
+    },
+    "166": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.002114,
+      "ic_ir": -0.0126,
+      "obs": 223,
+      "flipped": false,
+      "uncertain": true
+    },
+    "47": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.001942,
+      "ic_ir": -0.013,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": true
+    },
+    "134": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.001075,
+      "ic_ir": -0.0147,
+      "obs": 250,
+      "flipped": false,
+      "uncertain": true
+    },
+    "125": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.000768,
+      "ic_ir": -0.015,
+      "obs": 244,
+      "flipped": false,
+      "uncertain": true
+    },
+    "10": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003122,
+      "ic_ir": -0.0169,
+      "obs": 258,
+      "flipped": true,
+      "uncertain": false
+    },
+    "71": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.002991,
+      "ic_ir": -0.0169,
+      "obs": 239,
+      "flipped": false,
+      "uncertain": true
+    },
+    "59": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.002138,
+      "ic_ir": -0.0171,
+      "obs": 243,
+      "flipped": false,
+      "uncertain": true
+    },
+    "122": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.00179,
+      "ic_ir": -0.0177,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": true
+    },
+    "72": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.002674,
+      "ic_ir": -0.0181,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": true
+    },
+    "82": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.002895,
+      "ic_ir": -0.0198,
+      "obs": 257,
+      "flipped": false,
+      "uncertain": true
+    },
+    "127": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.004032,
+      "ic_ir": -0.021,
+      "obs": 240,
+      "flipped": true,
+      "uncertain": false
+    },
+    "53": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.002806,
+      "ic_ir": -0.0222,
+      "obs": 250,
+      "flipped": false,
+      "uncertain": true
+    },
+    "27": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.003772,
+      "ic_ir": -0.0224,
+      "obs": 245,
+      "flipped": true,
+      "uncertain": false
+    },
+    "143": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.004582,
+      "ic_ir": -0.0228,
+      "obs": 261,
+      "flipped": true,
+      "uncertain": false
+    },
+    "96": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.003685,
+      "ic_ir": -0.0247,
+      "obs": 254,
+      "flipped": true,
+      "uncertain": false
+    },
+    "129": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004084,
+      "ic_ir": -0.0253,
+      "obs": 251,
+      "flipped": true,
+      "uncertain": false
+    },
+    "58": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.003343,
+      "ic_ir": -0.0256,
+      "obs": 242,
+      "flipped": true,
+      "uncertain": false
+    },
+    "159": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.006702,
+      "ic_ir": -0.0295,
+      "obs": 239,
+      "flipped": true,
+      "uncertain": false
+    },
+    "52": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.004769,
+      "ic_ir": -0.0296,
+      "obs": 237,
+      "flipped": true,
+      "uncertain": false
+    },
+    "185": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004147,
+      "ic_ir": -0.0311,
+      "obs": 262,
+      "flipped": true,
+      "uncertain": false
+    },
+    "119": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.001942,
+      "ic_ir": -0.0328,
+      "obs": 223,
+      "flipped": false,
+      "uncertain": true
+    },
+    "111": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.002279,
+      "ic_ir": -0.0357,
+      "obs": 261,
+      "flipped": false,
+      "uncertain": true
+    },
+    "135": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.006559,
+      "ic_ir": -0.0372,
+      "obs": 241,
+      "flipped": true,
+      "uncertain": false
+    },
+    "23": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.004282,
+      "ic_ir": -0.0374,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "132": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.005024,
+      "ic_ir": -0.0387,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "21": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004823,
+      "ic_ir": -0.0394,
+      "obs": 252,
+      "flipped": true,
+      "uncertain": false
+    },
+    "108": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.005045,
+      "ic_ir": -0.0425,
+      "obs": 138,
+      "flipped": true,
+      "uncertain": false
+    },
+    "94": {
+      "declared": "normal",
+      "empirical": "normal",
+      "raw_ic_mean": -0.002854,
+      "ic_ir": -0.0426,
+      "obs": 233,
+      "flipped": false,
+      "uncertain": true
+    },
+    "75": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.006343,
+      "ic_ir": -0.0432,
+      "obs": 212,
+      "flipped": true,
+      "uncertain": false
+    },
+    "4": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.003794,
+      "ic_ir": -0.0462,
+      "obs": 255,
+      "flipped": true,
+      "uncertain": false
+    },
+    "60": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.00308,
+      "ic_ir": -0.0486,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "184": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.007802,
+      "ic_ir": -0.0527,
+      "obs": 62,
+      "flipped": true,
+      "uncertain": false
+    },
+    "11": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.00391,
+      "ic_ir": -0.054,
+      "obs": 257,
+      "flipped": true,
+      "uncertain": false
+    },
+    "148": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.00584,
+      "ic_ir": -0.056,
+      "obs": 190,
+      "flipped": true,
+      "uncertain": false
+    },
+    "29": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.004139,
+      "ic_ir": -0.0568,
+      "obs": 256,
+      "flipped": true,
+      "uncertain": false
+    },
+    "95": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.007517,
+      "ic_ir": -0.0573,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "190": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.003976,
+      "ic_ir": -0.0581,
+      "obs": 224,
+      "flipped": true,
+      "uncertain": false
+    },
+    "133": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.007999,
+      "ic_ir": -0.0585,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "128": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.008046,
+      "ic_ir": -0.0604,
+      "obs": 249,
+      "flipped": true,
+      "uncertain": false
+    },
+    "84": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.004392,
+      "ic_ir": -0.0631,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "104": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.004865,
+      "ic_ir": -0.0648,
+      "obs": 253,
+      "flipped": true,
+      "uncertain": false
+    },
+    "43": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.004838,
+      "ic_ir": -0.0692,
+      "obs": 257,
+      "flipped": true,
+      "uncertain": false
+    },
+    "177": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.008433,
+      "ic_ir": -0.071,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "74": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.005944,
+      "ic_ir": -0.0725,
+      "obs": 198,
+      "flipped": true,
+      "uncertain": false
+    },
+    "48": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.009228,
+      "ic_ir": -0.0791,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "40": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.009542,
+      "ic_ir": -0.08,
+      "obs": 237,
+      "flipped": true,
+      "uncertain": false
+    },
+    "141": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.003865,
+      "ic_ir": -0.0842,
+      "obs": 240,
+      "flipped": true,
+      "uncertain": false
+    },
+    "69": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.012539,
+      "ic_ir": -0.0859,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "117": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.009315,
+      "ic_ir": -0.087,
+      "obs": 230,
+      "flipped": true,
+      "uncertain": false
+    },
+    "70": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.010426,
+      "ic_ir": -0.0889,
+      "obs": 257,
+      "flipped": true,
+      "uncertain": false
+    },
+    "35": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.010995,
+      "ic_ir": -0.0911,
+      "obs": 247,
+      "flipped": true,
+      "uncertain": false
+    },
+    "31": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.015476,
+      "ic_ir": -0.0931,
+      "obs": 251,
+      "flipped": true,
+      "uncertain": false
+    },
+    "118": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.013112,
+      "ic_ir": -0.0931,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "165": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.014329,
+      "ic_ir": -0.0931,
+      "obs": 121,
+      "flipped": true,
+      "uncertain": false
+    },
+    "22": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.01425,
+      "ic_ir": -0.0967,
+      "obs": 254,
+      "flipped": true,
+      "uncertain": false
+    },
+    "1": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.005514,
+      "ic_ir": -0.0994,
+      "obs": 256,
+      "flipped": true,
+      "uncertain": false
+    },
+    "123": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.0054,
+      "ic_ir": -0.1016,
+      "obs": 176,
+      "flipped": true,
+      "uncertain": false
+    },
+    "156": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.011378,
+      "ic_ir": -0.1028,
+      "obs": 258,
+      "flipped": true,
+      "uncertain": false
+    },
+    "180": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.005832,
+      "ic_ir": -0.1037,
+      "obs": 262,
+      "flipped": true,
+      "uncertain": false
+    },
+    "42": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.014446,
+      "ic_ir": -0.1184,
+      "obs": 253,
+      "flipped": true,
+      "uncertain": false
+    },
+    "144": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.013111,
+      "ic_ir": -0.1191,
+      "obs": 242,
+      "flipped": true,
+      "uncertain": false
+    },
+    "81": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.008358,
+      "ic_ir": -0.1196,
+      "obs": 262,
+      "flipped": true,
+      "uncertain": false
+    },
+    "155": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.007082,
+      "ic_ir": -0.1204,
+      "obs": 261,
+      "flipped": true,
+      "uncertain": false
+    },
+    "17": {
+      "declared": "reverse",
+      "empirical": "reverse",
+      "raw_ic_mean": 0.001135,
+      "ic_ir": -0.1207,
+      "obs": 248,
+      "flipped": false,
+      "uncertain": true
+    },
+    "5": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.009242,
+      "ic_ir": -0.1271,
+      "obs": 252,
+      "flipped": true,
+      "uncertain": false
+    },
+    "188": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.01048,
+      "ic_ir": -0.1293,
+      "obs": 261,
+      "flipped": true,
+      "uncertain": false
+    },
+    "163": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.020348,
+      "ic_ir": -0.1355,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "13": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.007265,
+      "ic_ir": -0.1384,
+      "obs": 262,
+      "flipped": true,
+      "uncertain": false
+    },
+    "100": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.009439,
+      "ic_ir": -0.1413,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "158": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.0264,
+      "ic_ir": -0.1428,
+      "obs": 262,
+      "flipped": true,
+      "uncertain": false
+    },
+    "66": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.024637,
+      "ic_ir": -0.1543,
+      "obs": 257,
+      "flipped": true,
+      "uncertain": false
+    },
+    "97": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.010758,
+      "ic_ir": -0.1548,
+      "obs": 253,
+      "flipped": true,
+      "uncertain": false
+    },
+    "179": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.011885,
+      "ic_ir": -0.1564,
+      "obs": 202,
+      "flipped": true,
+      "uncertain": false
+    },
+    "145": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.012039,
+      "ic_ir": -0.1569,
+      "obs": 237,
+      "flipped": true,
+      "uncertain": false
+    },
+    "136": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.011708,
+      "ic_ir": -0.1632,
+      "obs": 253,
+      "flipped": true,
+      "uncertain": false
+    },
+    "73": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.00923,
+      "ic_ir": -0.1633,
+      "obs": 235,
+      "flipped": true,
+      "uncertain": false
+    },
+    "124": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.008606,
+      "ic_ir": -0.166,
+      "obs": 232,
+      "flipped": true,
+      "uncertain": false
+    },
+    "16": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.010931,
+      "ic_ir": -0.1746,
+      "obs": 254,
+      "flipped": true,
+      "uncertain": false
+    },
+    "102": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.015143,
+      "ic_ir": -0.1839,
+      "obs": 261,
+      "flipped": true,
+      "uncertain": false
+    },
+    "36": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.012868,
+      "ic_ir": -0.1903,
+      "obs": 256,
+      "flipped": true,
+      "uncertain": false
+    },
+    "90": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.012223,
+      "ic_ir": -0.1936,
+      "obs": 258,
+      "flipped": true,
+      "uncertain": false
+    },
+    "139": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.015439,
+      "ic_ir": -0.1936,
+      "obs": 253,
+      "flipped": true,
+      "uncertain": false
+    },
+    "109": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.018468,
+      "ic_ir": -0.1938,
+      "obs": 261,
+      "flipped": true,
+      "uncertain": false
+    },
+    "176": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.009502,
+      "ic_ir": -0.1967,
+      "obs": 246,
+      "flipped": true,
+      "uncertain": false
+    },
+    "101": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.011011,
+      "ic_ir": -0.1987,
+      "obs": 183,
+      "flipped": true,
+      "uncertain": false
+    },
+    "171": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.013436,
+      "ic_ir": -0.217,
+      "obs": 262,
+      "flipped": true,
+      "uncertain": false
+    },
+    "105": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.011644,
+      "ic_ir": -0.2289,
+      "obs": 253,
+      "flipped": true,
+      "uncertain": false
+    },
+    "32": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.011213,
+      "ic_ir": -0.2351,
+      "obs": 258,
+      "flipped": true,
+      "uncertain": false
+    },
+    "62": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.013096,
+      "ic_ir": -0.2371,
+      "obs": 258,
+      "flipped": true,
+      "uncertain": false
+    },
+    "64": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.013218,
+      "ic_ir": -0.2471,
+      "obs": 256,
+      "flipped": true,
+      "uncertain": false
+    },
+    "99": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.01314,
+      "ic_ir": -0.25,
+      "obs": 258,
+      "flipped": true,
+      "uncertain": false
+    },
+    "80": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.013951,
+      "ic_ir": -0.252,
+      "obs": 257,
+      "flipped": true,
+      "uncertain": false
+    },
+    "83": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.013399,
+      "ic_ir": -0.2554,
+      "obs": 258,
+      "flipped": true,
+      "uncertain": false
+    },
+    "120": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.012045,
+      "ic_ir": -0.2579,
+      "obs": 262,
+      "flipped": true,
+      "uncertain": false
+    },
+    "170": {
+      "declared": "normal",
+      "empirical": "reverse",
+      "raw_ic_mean": -0.033432,
+      "ic_ir": -0.2595,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    },
+    "168": {
+      "declared": "reverse",
+      "empirical": "normal",
+      "raw_ic_mean": 0.024159,
+      "ic_ir": -0.2817,
+      "obs": 243,
+      "flipped": true,
+      "uncertain": false
+    }
+  }
+}

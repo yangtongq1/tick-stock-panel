@@ -2566,6 +2566,91 @@ def guba_sentiment(refresh: bool = False) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 个股人气排名历史 (东财 emappdata getHisList / getHisProfileList) — 可回补
+#
+# getHisList 返回个股历史人气排名 (约 4 个月 / 120 交易日), getHisProfileList
+# 返回粉丝结构 (新晋粉丝率 newUidRate / 铁杆粉丝率 oldUidRate)。两者都是
+# "按个股"的历史序列, 覆盖全市场 (rank 可到几百上千, 不限 Top100)。这使
+# 「股吧人气」因子的历史可回补, 不再只能当日 snapshot。
+# ---------------------------------------------------------------------------
+EM_STOCKRANK_HIS = "https://emappdata.eastmoney.com/stockrank/getHisList"
+EM_STOCKRANK_PROFILE = "https://emappdata.eastmoney.com/stockrank/getHisProfileList"
+
+
+def _to_em_src(symbol: str) -> str:
+    """600519.SH -> SH600519 (东财 srcSecurityCode 格式)。"""
+    code, _, suffix = str(symbol or "").partition(".")
+    return f"{suffix.upper()}{code}"
+
+
+def _stockrank_post(url: str, src: str) -> list[dict]:
+    """POST 东财 stockrank 接口, 返回 data 数组 (失败/无数据返回 [])。"""
+    payload = {
+        "appId": "appId01",
+        "globalId": EM_HOT_GLOBAL_ID,
+        "marketType": "",
+        "srcSecurityCode": src,
+    }
+    for attempt in range(3):
+        try:
+            r = _requests_mod.post(url, json=payload, headers=HEADERS, timeout=8)
+            if r.status_code == 200 and r.content.strip():
+                d = r.json()
+                if d.get("code") == 0:
+                    return d.get("data") or []
+                return []
+        except _requests_exc:  # noqa: BLE001
+            pass
+        if attempt < 2:
+            time.sleep(0.4)
+    return []
+
+
+def _pct(v: Any) -> float | None:
+    """'36.38%' -> 36.38, 非法/缺失 -> None。"""
+    try:
+        return float(str(v).replace("%", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _fetch_stock_rank_history(symbol: str) -> dict:
+    """个股人气排名历史 + 粉丝特征历史 (约 4 个月)。"""
+    src = _to_em_src(symbol)
+    if len(src) < 7:
+        return {"rank_history": [], "profile_history": []}
+
+    rank_history: list[dict] = []
+    for it in _stockrank_post(EM_STOCKRANK_HIS, src):
+        day = str(it.get("calcTime") or "")[:10]
+        if day:
+            rank_history.append({"date": day, "rank": int(it.get("rank") or 0)})
+
+    profile_history: list[dict] = []
+    for it in _stockrank_post(EM_STOCKRANK_PROFILE, src):
+        day = str(it.get("calcTime") or "")[:10]
+        if not day:
+            continue
+        profile_history.append({
+            "date": day,
+            "new_uid_rate": _pct(it.get("newUidRate")),
+            "old_uid_rate": _pct(it.get("oldUidRate")),
+        })
+
+    return {"rank_history": rank_history, "profile_history": profile_history}
+
+
+@app.get("/stock_rank_history")
+def stock_rank_history(symbol: str) -> dict:
+    """个股人气排名历史 + 粉丝结构历史 (东财 emappdata, 约 4 个月/120 交易日)。
+
+    输入 symbol 形如 600519.SH / 000001.SZ。返回 rank_history=[{date,rank}] +
+    profile_history=[{date,new_uid_rate,old_uid_rate}]。用于舆情因子历史回补。
+    """
+    return {"symbol": symbol, **_fetch_stock_rank_history(symbol)}
+
+
+# ---------------------------------------------------------------------------
 # 宏观流动性 (东财 datacenter RPT_ECONOMY_* 月频报表): 货币供应量 M0/M1/M2 +
 # CPI + GDP。投研「宏观流动性/避险」风格因子数据源 — 流动性枯竭/放水决定市场
 # beta 与大小盘/价值成长风格切换, 是纯多头组合的宏观择时参考。

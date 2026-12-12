@@ -3501,3 +3501,274 @@ def alpha101_values(
         "rows": rows,
         "note": "values=因子原始值(行业因子已中性化); ranks=截面百分位(0,1]; score=各因子截面z-score等权平均(方向未定,仅作暴露合成参考)。",
     }
+
+
+# ---------------------------------------------------------------------------
+# Alpha191 因子库 (GTJA 191 短周期价量因子)
+# ---------------------------------------------------------------------------
+@router.get("/alpha191")
+def alpha191_catalog():
+    """Alpha191 因子元数据清单 (id/name/formula/direction/stub)。"""
+    from app.strategy.alpha191 import alpha191_metadata
+
+    return {"count": 191, "factors": alpha191_metadata()}
+
+
+@router.get("/alpha191/values")
+def alpha191_values(
+    request: Request,
+    factor_ids: str | None = Query(default=None, description="逗号分隔因子 id, 默认全部 (stub #30 跳过)"),
+    days: int = Query(default=300, ge=60, le=600, description="面板回看交易日数"),
+    top_k: int = Query(default=0, ge=0, le=2000, description="按综合得分返回前 N (0=全部)"),
+):
+    """计算最新一期截面 Alpha191 因子值。
+
+    加载基础价量面板并按需补算 vwap/returns, 计算全部非 stub 因子。每个因子给出原始值、
+    截面 rank(0,1] 与截面 z-score; 综合得分 = 各因子**方向对齐后**的截面 z-score 等权平均
+    (reverse 因子取负号), 即 score 越高组合预期越优。
+    """
+    from app.backtest.engine import history_load_start
+    from app.strategy.alpha191 import (
+        ALPHA191,
+        _STUB,
+        alpha191_metadata,
+        compute_alpha191,
+    )
+
+    ids: list[int] | None = None
+    if factor_ids:
+        ids = [int(x) for x in factor_ids.split(",") if x.strip().isdigit()]
+        ids = [i for i in ids if i in ALPHA191 and i not in _STUB]
+
+    engine = _get_engine(request)
+    today = cn_today()
+    start = history_load_start(engine, today, "stock", bars=days, minimum_days=400)
+    cols = ["symbol", "date", "open", "high", "low", "close", "volume", "amount", "turnover_rate"]
+    panel = engine.load_panel(None, start, today, columns=cols, asset_type="stock")
+    if panel.is_empty():
+        return {"latest_date": None, "factors": [], "rows": []}
+
+    panel = panel.sort(["symbol", "date"])
+    computed = compute_alpha191(panel, factor_ids=ids)
+    factor_cols = [c for c in computed.columns if c.startswith("alpha191")]
+    if not factor_cols:
+        return {"latest_date": None, "factors": [], "rows": []}
+
+    latest = computed.filter(pl.col("date") == pl.col("date").max())
+
+    rank_exprs = [
+        (pl.col(c).rank(method="average") / pl.len()).over("date").alias(f"{c}_rank")
+        for c in factor_cols
+    ]
+    z_exprs = [
+        ((pl.col(c) - pl.col(c).mean()) / pl.col(c).std(ddof=0)).over("date").alias(f"{c}_z")
+        for c in factor_cols
+    ]
+    latest = latest.with_columns(rank_exprs + z_exprs)
+
+    # 方向对齐 (reverse 取负) 后等权平均
+    dir_map = {f["name"]: f["direction"] for f in alpha191_metadata()}
+    aligned = [
+        (pl.col(f"{c}_z") * (1.0 if dir_map.get(c) == "normal" else -1.0)).alias(f"{c}_za")
+        for c in factor_cols
+    ]
+    latest = latest.with_columns(aligned)
+    za_cols = [f"{c}_za" for c in factor_cols]
+    latest = latest.with_columns(pl.mean_horizontal(za_cols).alias("score"))
+
+    name_map = _load_name_map(engine)
+    if not name_map.is_empty():
+        latest = latest.join(name_map.select(["symbol", "name"]), on="symbol", how="left")
+    if "name" not in latest.columns:
+        latest = latest.with_columns(pl.col("symbol").alias("name"))
+
+    latest = latest.sort("score", descending=True, nulls_last=True)
+    if top_k and top_k > 0:
+        latest = latest.head(top_k)
+
+    factor_meta = {f["name"]: f for f in alpha191_metadata() if f["name"] in factor_cols}
+    rows = []
+    for row in latest.iter_rows(named=True):
+        vals = {c: row[c] for c in factor_cols}
+        ranks = {c: row[f"{c}_rank"] for c in factor_cols}
+        rows.append({
+            "symbol": row["symbol"],
+            "name": row["name"],
+            "score": row.get("score"),
+            "values": vals,
+            "ranks": ranks,
+        })
+
+    return {
+        "latest_date": str(latest["date"][0]) if latest.height else None,
+        "factors": [factor_meta[c] for c in factor_cols],
+        "rows": rows,
+        "note": "values=因子原始值; ranks=截面百分位(0,1]; direction 已按全市场 next_ret IC 实证校准(82 因子翻转, 见 declared_direction/calibrated); score=方向对齐后(reverse 取负)截面z-score等权平均, 越高预期越优。",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 股吧人气指标因子库 (东财人气榜 + 股吧散户情绪)
+# ---------------------------------------------------------------------------
+@router.get("/guba")
+def guba_catalog():
+    """股吧人气指标因子元数据清单 (name/label/formula/direction/description)。"""
+    from app.strategy.guba_sentiment import guba_metadata
+
+    return {"count": 6, "factors": guba_metadata()}
+
+
+@router.get("/guba/values")
+def guba_values(
+    request: Request,
+    factor_names: str | None = Query(default=None, description="逗号分隔因子名, 默认全部 6 个"),
+    symbols: str | None = Query(default=None, description="逗号分隔股票池 (可选, 缺失填中性 rank)"),
+    top_k: int = Query(default=0, ge=0, le=2000, description="按热度分返回前 N (0=全部)"),
+):
+    """读取当日股吧人气指标截面 (snapshot, 无历史序列)。
+
+    数据源: ext_hot_rank (人气榜) + ext_guba_sentiment (股吧情绪)。每因子返回原始值
+    与截面 rank(0,1] (缺失填中性 0.5)。综合热度 = 各因子 rank 等权平均。
+    """
+    from app.strategy.guba_sentiment import compute_guba_cross, guba_metadata
+
+    names: list[str] | None = None
+    if factor_names:
+        names = [x.strip() for x in factor_names.split(",") if x.strip()]
+
+    syms: list[str] | None = None
+    if symbols:
+        syms = [x.strip() for x in symbols.split(",") if x.strip()]
+
+    engine = _get_engine(request)
+    data_dir = getattr(getattr(engine, "repo", None), "store", None)
+    data_dir = getattr(data_dir, "data_dir", None)
+    if data_dir is None:
+        return {"count": 0, "factors": [], "rows": [], "note": "数据目录不可用"}
+
+    frame = compute_guba_cross(data_dir, symbols=syms, factor_names=names)
+    if frame.is_empty():
+        return {"count": 0, "factors": [], "rows": []}
+
+    all_names = [f["name"] for f in guba_metadata()]
+    present = [n for n in all_names if n in frame.columns]
+
+    # 综合热度 = 各因子 rank 等权平均
+    rank_cols = [f"{n}_rank" for n in present]
+    frame = frame.with_columns(pl.mean_horizontal(rank_cols).alias("score"))
+
+    name_map = _load_name_map(engine)
+    if not name_map.is_empty():
+        frame = frame.join(name_map.select(["symbol", "name"]), on="symbol", how="left")
+    if "name" not in frame.columns:
+        frame = frame.with_columns(pl.col("symbol").alias("name"))
+
+    frame = frame.sort("score", descending=True, nulls_last=True)
+    if top_k and top_k > 0:
+        frame = frame.head(top_k)
+
+    meta = {f["name"]: f for f in guba_metadata() if f["name"] in present}
+    rows = []
+    for row in frame.iter_rows(named=True):
+        vals = {n: row[n] for n in present}
+        ranks = {n: row[f"{n}_rank"] for n in present}
+        rows.append({
+            "symbol": row["symbol"],
+            "name": row["name"],
+            "score": row.get("score"),
+            "values": vals,
+            "ranks": ranks,
+        })
+
+    return {
+        "count": len(rows),
+        "factors": [meta[n] for n in present],
+        "rows": rows,
+        "note": "股吧人气指标为 snapshot (当日截面, 无历史序列); values=原始值, ranks=截面百分位(0,1] 缺失填 0.5, score=各因子rank等权平均。",
+    }
+
+
+@router.get("/guba/history")
+def guba_history_catalog():
+    """股吧人气历史因子元数据清单 (全市场人气排名, timeseries, 4 因子)。"""
+    from app.strategy.guba_sentiment import guba_history_metadata
+
+    return {"count": 4, "factors": guba_history_metadata()}
+
+
+@router.get("/guba/history/values")
+def guba_history_values(
+    request: Request,
+    date: str | None = Query(default=None, description="目标交易日 YYYY-MM-DD (缺省=最新)"),
+    top_k: int = Query(default=0, ge=0, le=2000, description="按热度分返回前 N (0=全部)"),
+):
+    """读取某交易日全市场人气排名截面 (timeseries)。
+
+    数据源: ext_stock_rank_history (东财 emappdata getHisList/getHisProfileList 历史)。
+    返回原始值 + 截面 rank(0,1]; guba_rank 越小越热, guba_hotness 越大越热。
+    """
+    from app.strategy.guba_sentiment import guba_history_metadata, load_guba_history
+
+    engine = _get_engine(request)
+    data_dir = getattr(getattr(engine, "repo", None), "store", None)
+    data_dir = getattr(data_dir, "data_dir", None)
+    if data_dir is None:
+        return {"count": 0, "factors": [], "rows": [], "note": "数据目录不可用"}
+
+    frame = load_guba_history(data_dir)
+    if frame.is_empty():
+        return {"count": 0, "factors": [], "rows": [], "note": "无人气排名历史数据 (先运行 backfill_stock_rank.py)"}
+
+    target = date or frame["date"].max()
+    sub = frame.filter(pl.col("date") == target)
+    if sub.is_empty():
+        return {"count": 0, "factors": [], "rows": [], "note": f"该日 {target} 无人气数据"}
+
+    meta = {m["name"]: m for m in guba_history_metadata()}
+    present = [m["name"] for m in guba_history_metadata() if m["name"] in sub.columns]
+
+    # 截面 rank(0,1]
+    n = sub.height
+    rank_exprs = [
+        pl.when(pl.col(c).is_null()).then(0.5)
+        .otherwise(pl.col(c).rank(method="average") / n)
+        .alias(f"{c}_rank")
+        for c in present
+    ]
+    sub = sub.with_columns(rank_exprs)
+    # 综合热度 = guba_hotness_rank (越大越热); 缺 guba_hotness 时用 -guba_rank_rank
+    if "guba_hotness" in present:
+        sub = sub.with_columns(pl.col("guba_hotness_rank").alias("score"))
+    elif "guba_rank" in present:
+        sub = sub.with_columns((1.0 - pl.col("guba_rank_rank")).alias("score"))
+    else:
+        sub = sub.with_columns(pl.lit(0.5).alias("score"))
+
+    name_map = _load_name_map(engine)
+    if not name_map.is_empty():
+        sub = sub.join(name_map.select(["symbol", "name"]), on="symbol", how="left")
+    if "name" not in sub.columns:
+        sub = sub.with_columns(pl.col("symbol").alias("name"))
+
+    sub = sub.sort("score", descending=True, nulls_last=True)
+    if top_k and top_k > 0:
+        sub = sub.head(top_k)
+
+    rows = []
+    for row in sub.iter_rows(named=True):
+        rows.append({
+            "symbol": row["symbol"],
+            "name": row["name"],
+            "date": target,
+            "score": row.get("score"),
+            "values": {c: row[c] for c in present},
+            "ranks": {c: row[f"{c}_rank"] for c in present},
+        })
+
+    return {
+        "count": len(rows),
+        "date": target,
+        "factors": [meta[c] for c in present],
+        "rows": rows,
+        "note": "全市场人气排名历史截面; guba_rank=全市场排名(越小越热), guba_hotness=热度分(越大越热), values=原始值, ranks=截面百分位(0,1] 缺失填0.5, score=综合热度rank。",
+    }
