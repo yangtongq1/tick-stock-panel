@@ -152,3 +152,19 @@ def test_sort_asc_desc_and_unknown_rejected() -> None:
     with pytest.raises(HTTPException) as e:
         _apply_row_sort(_df(), "nope")
     assert e.value.status_code == 400
+
+
+def test_empty_df_sort_and_filter_degrade_to_noop() -> None:
+    """空表无 schema, 看板按 __pull_ts__ 排序/过滤不应 400, 而是降级返回空结果。
+
+    首次 clone 未播种 / 快照未就绪时, _read_ext_dataframe 返回零列空 DF,
+    此前 _apply_row_sort 因字段缺失抛 400 导致看板持续报「排序字段不存在」。
+    """
+    empty = pl.DataFrame()
+    assert empty.is_empty() and empty.width == 0
+    # 排序降级为 no-op (不抛 400)
+    out = _apply_row_sort(empty, "__pull_ts__:desc")
+    assert out.is_empty()
+    # 过滤降级为 no-op (不抛 400)
+    out = _apply_row_filters(empty, ["symbol:000001.SZ"])
+    assert out.is_empty()

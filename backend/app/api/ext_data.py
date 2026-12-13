@@ -601,6 +601,8 @@ def _apply_row_filters(df: pl.DataFrame, filters: list[str] | None) -> pl.DataFr
         if not field or not values:
             raise HTTPException(400, f"过滤条件格式错误 (应为 字段:值1|值2): {entry}")
         if field not in df.columns:
+            if df.is_empty():
+                return df
             raise HTTPException(400, f"过滤字段不存在: {field} (可用: {df.columns})")
         df = df.filter(pl.col(field).cast(pl.Utf8).is_in(values))
     return df
@@ -614,6 +616,8 @@ def _apply_row_sort(df: pl.DataFrame, sort: str | None) -> pl.DataFrame:
     field = field.strip()
     descending = direction.strip().lower() == "desc"
     if field not in df.columns:
+        if df.is_empty():
+            return df
         raise HTTPException(400, f"排序字段不存在: {field} (可用: {df.columns})")
     return df.sort(field, descending=descending, nulls_last=True)
 

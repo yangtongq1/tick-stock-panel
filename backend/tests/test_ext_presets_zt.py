@@ -48,7 +48,7 @@ def test_zt_pool_presets_ship_with_complete_pull() -> None:
         # 交易时段门控 (2026-11-24 事故): 非交易时段东财返回前一交易日池,
         # append 模式下混入当日分区 → 连板梯队错乱。窗口覆盖盘中 + 收盘定版。
         assert pull.time_window_start == "09:20", f"{cid} 缺少交易时段窗口起点"
-        assert pull.time_window_end == "15:10", f"{cid} 缺少交易时段窗口终点"
+        assert pull.time_window_end == "16:00", f"{cid} 缺少交易时段窗口终点"
         # 免鉴权
         assert pull.auth.get("type") == "none", f"{cid} 应为免鉴权"
         # 核心字段
@@ -76,7 +76,7 @@ def test_zt_pool_old_factory_recipe_migrated_to_time_window(tmp_path: Path) -> N
     migrated = ExtConfigStore(tmp_path).get("ext_zt_pool")
     assert migrated is not None and migrated.pull is not None
     assert migrated.pull.time_window_start == "09:20", "旧出厂配方未被迁移为带窗口配方"
-    assert migrated.pull.time_window_end == "15:10"
+    assert migrated.pull.time_window_end == "16:00"
 
 
 def test_zt_batch_seeding_on_fresh_install(tmp_path: Path) -> None:
