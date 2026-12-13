@@ -93,8 +93,9 @@ async def _submit_job(repo, quote_service, make_run) -> dict:
             result = await loop.run_in_executor(_long_task_executor, run_with_capacity, job_id, _run)
             job_store.succeed(job_id, result)
             invalidate_storage_cache()
-            # 行情增量发布到 GitHub (best-effort): 手动触发管道成功后同样自动推送,
-            # 与盘后 cron 路径共用幂等实现 (无变更即跳过)。阻塞 git 走 executor。
+            # 数据快照发布 (best-effort): 手动触发管道成功后同样自动重打包上传快照,
+            # 与盘后 cron 路径共用同一入口。仅作者机 (有 wiki_deploy 密钥) 生效,
+            # 其余设备静默跳过; 阻塞 shell 走 executor。
             try:
                 from app.services.data_publish import run_after_pipeline as _publish_data
 

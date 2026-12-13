@@ -158,10 +158,69 @@ def _push_with_fallback(repo_root: Path) -> str:
     return "push failed (direct + proxy 均未成功, 留待下次盘后再试)"
 
 
+def publish_snapshot(data_dir: Path) -> dict:
+    """盘后自动重新打包数据快照并上传腾讯云服务器 (作者机专属)。
+
+    快照是「clone 即得」的分发载体。行情数据 2026-12-10 移出 git 后,
+    publish_increment 已失效; 本函数取而代之 — 盘后全量重打包 + 上传。
+    仅当本机存在 wiki_deploy SSH 密钥 (作者机标记) 才执行, 其他 clone 设备 /
+    生产服务器无密钥自动跳过。打包+上传 ~264MB 较重, 但盘后后台执行,
+    失败只记日志, 绝不影响盘后管道结果。
+    """
+    repo_root = _find_git_root(data_dir)
+    if repo_root is None:
+        return {"ok": False, "pushed": False, "detail": "数据目录不在 git 仓库内, 跳过快照发布"}
+
+    ssh_key = Path.home() / ".ssh" / "wiki_deploy"
+    if not ssh_key.exists():
+        return {"ok": True, "pushed": False, "detail": "无 wiki_deploy 密钥 (非作者机), 跳过快照发布"}
+
+    # 打包/上传脚本为 bash 实现; 纯 Windows 无 Git Bash 时跳过 (作者机有 Git Bash)。
+    import shutil
+
+    shell = shutil.which("bash") or shutil.which("sh")
+    if shell is None:
+        return {"ok": False, "pushed": False, "detail": "无 bash/sh 可执行, 跳过快照发布"}
+
+    pack = repo_root / "scripts" / "pack-data-snapshot.sh"
+    upload = repo_root / "scripts" / "upload-data-snapshot.sh"
+    if not pack.exists() or not upload.exists():
+        return {"ok": False, "pushed": False, "detail": "快照脚本缺失 (pack/upload), 跳过"}
+
+    def _run(script: Path, timeout_s: int, label: str) -> tuple[bool, str]:
+        try:
+            r = subprocess.run(
+                [shell, str(script)], cwd=str(repo_root),
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            return False, f"{label}超时 (>{timeout_s}s)"
+        except Exception as e:  # noqa: BLE001
+            return False, f"{label}异常: {e}"
+        if r.returncode != 0:
+            return False, f"{label}失败: {(r.stderr or r.stdout or '')[-200:]}"
+        return True, ""
+
+    ok_pack, err = _run(pack, 1800, "快照打包")
+    if not ok_pack:
+        return {"ok": False, "pushed": False, "detail": err}
+
+    ok_up, err = _run(upload, 3600, "快照上传")
+    if not ok_up:
+        return {"ok": False, "pushed": False, "detail": err}
+
+    return {"ok": True, "pushed": True, "detail": "快照已重新打包并上传腾讯云服务器"}
+
+
 def run_after_pipeline(data_dir: Path) -> dict:
-    """盘后管道成功钩子入口 — publish_increment 的安全包装 (吞掉一切异常)。"""
+    """盘后管道成功钩子入口 — 数据快照发布 (吞掉一切异常)。
+
+    行情数据移出 git 后不再走 publish_increment, 改为快照重打包上传;
+    无作者机标记 (wiki_deploy 密钥) 时静默跳过。
+    """
     try:
-        result = publish_increment(data_dir)
+        result = publish_snapshot(data_dir)
         (logger.info if result.get("ok") else logger.warning)(
             "data publish after pipeline: %s", result.get("detail"))
         return result
