@@ -44,15 +44,17 @@ else
   echo "使用仓库自带构建产物, 跳过 (重建: ./quick-start.sh rebuild, 需 Node)"
 fi
 
-# 数据快照: data 为空时自动从 GitHub Release 下载核心行情 (分片), 实现 clone 即得。
+# 数据快照: data 为空时自动下载核心行情 (分片), 实现 clone 即得。
+# 主源=腾讯云服务器(国内直连快), 兜底=GitHub Release(海外/服务器不可用时)。
 echo "== 数据快照 =="
 SNAP="data-snapshot.tar.gz"
-BASE="https://github.com/yangtongq1/tick-stock-panel/releases/download/data-snapshot"
+BASE="http://111.231.6.13/tsp-snapshot"
+BASE_FALLBACK="https://github.com/yangtongq1/tick-stock-panel/releases/download/data-snapshot"
 if [ -d data/kline_daily ] && [ -n "$(ls -A data/kline_daily 2>/dev/null)" ]; then
   echo "行情数据已存在, 跳过下载"
 elif command -v curl >/dev/null; then
-  echo "行情数据为空 → 从 GitHub Release 下载分片 (github.com, 失败走 ghfast 镜像)"
-  echo "  (~250MB, 首次约 1-5 分钟, 视网络)"
+  echo "行情数据为空 → 下载核心行情快照 (优先服务器, 失败走 GitHub Release)"
+  echo "  (~250MB, 首次约 2-15 分钟, 视网络)"
   # 依次下载 part00, part01, ... 直到遇到不存在的分片(404)为止; 输出已下载片数
   fetch_parts() { # $1=base url
     local base="$1" i=0 part
@@ -68,7 +70,7 @@ elif command -v curl >/dev/null; then
     echo "$i"
   }
   NP=$(fetch_parts "$BASE")
-  [ "$NP" -eq 0 ] && NP=$(fetch_parts "https://ghfast.top/$BASE")
+  [ "$NP" -eq 0 ] && NP=$(fetch_parts "$BASE_FALLBACK")
   if [ "$NP" -gt 0 ]; then
     cat "$SNAP".part* > "$SNAP" && rm -f "$SNAP".part*
     tar xzf "$SNAP" -C data && rm -f "$SNAP"

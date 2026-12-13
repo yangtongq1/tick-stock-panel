@@ -7,7 +7,7 @@
 ## clone 即得完整行情 + 前端 + 扩展数据
 
 **开箱即用三类内容**：
-1. **核心历史行情快照**（约 264MB）：日K、分钟K、指数日K、财务四表、除权因子、instruments 维表、扩展数据（龙虎榜/股东户数/人气榜历史）、模拟盘——存于 GitHub Release（`data-snapshot` tag），quick-start 脚本在 `data/` 为空时**自动下载解压**，clone 完成即拥有与作者机器一致的行情，无需手动拉取
+1. **核心历史行情快照**（约 264MB）：日K、分钟K、指数日K、财务四表、除权因子、instruments 维表、扩展数据（龙虎榜/股东户数/人气榜历史）、模拟盘——存于腾讯云服务器（`http://111.231.6.13/tsp-snapshot/`，国内直连），quick-start 脚本在 `data/` 为空时**自动下载解压**，clone 完成即拥有与作者机器一致的行情，无需手动拉取
 2. **前端构建产物**（`frontend/dist`，约 7MB）：随 git 仓库分发，后端直接伺服，无需 Node/npm/pnpm 即可运行
 3. **扩展数据 + 模拟盘**（在快照内）：涨停/炸板/跌停三池、个股/板块资金流、概念/行业板块、模拟盘账户持仓——首启即有数据可看，此后盘中/每日自动增量
 
@@ -15,7 +15,7 @@
 分区追加，与快照历史分区互不干扰（按日分区只追加不覆盖，多机各自增量无冲突）。
 
 > 说明：2026-12-10 起行情核心数据**不再随 git 仓库分发**（避免仓库膨胀与云端
-> sparse-checkout 冲突），改由 GitHub Release 数据快照分发；代码与前端 dist 仍随 git。
+> sparse-checkout 冲突），改由腾讯云服务器 nginx 静态分发（国内直连快，GitHub Release 作海外兜底）；代码与前端 dist 仍随 git。
 > 快照更新：作者机跑 `bash scripts/pack-data-snapshot.sh && bash scripts/upload-data-snapshot.sh`。
 
 ## 一键启动（推荐）
@@ -34,7 +34,7 @@ Windows 直接**双击 `start.bat`** 即可（等价于 `.\quick-start.ps1`，�
 2. 创建 `.env`
 3. 后端依赖 `uv sync`（按 `backend/uv.lock` 锁定版本精确复现）
 4. 前端：使用仓库自带的 `frontend/dist` 构建产物（跳过，无需 Node）
-5. 数据快照：`data/` 为空时自动从 GitHub Release 下载解压核心行情（~264MB，首次约 1-5 分钟）
+5. 数据快照：`data/` 为空时自动从腾讯云服务器下载解压核心行情（~264MB，首次约 2-15 分钟，国内直连）
 6. 启动两件套并等待就绪（就绪自检 + 扩展表数量检查 + 自动打开浏览器）：
    - **后端 3018**（直接伺服前端页面，页面+API 同一地址）
    - 免费数据源 aksource 3021（实时/分钟/板块/财务/涨停池）
@@ -93,5 +93,5 @@ data/instruments/           股票维表
 data/data_sources/          自定义数据源配置（aksource.yaml，随仓库分发）
 ```
 
-数据**由 GitHub Release 快照分发**：`data/` 为空时 quick-start 自动下载；日常增量由各机盘后管道自动拉取。
+数据**由腾讯云服务器分发**（国内直连，GitHub Release 作海外兜底）：`data/` 为空时 quick-start 自动下载；日常增量由各机盘后管道自动拉取。
 代码升级：`git pull` 后重跑 quick-start 脚本即可（幂等）；前端有更新时 dist 也随仓库到达，无需手动构建。

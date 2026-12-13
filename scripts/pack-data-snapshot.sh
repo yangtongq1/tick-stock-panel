@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 打包核心行情数据快照 → data-snapshot.tar.gz (供 GitHub Release 分发, clone 即得)
+# 打包核心行情数据快照 → data-snapshot.tar.gz (供腾讯云服务器 nginx 分发, clone 即得)
 #
-# 用途: 本机数据更新后, 重新打包并上传到 GitHub Release 的 `data-snapshot` tag,
+# 用途: 本机数据更新后, 重新打包并上传到腾讯云服务器 (scripts/upload-data-snapshot.sh),
 #       其他设备 git clone 后由 quick-start.sh 自动下载解压, 无需手动拉数据。
 #
 # 打包范围 (核心 + 不可从免费源重拉 + 关键配置):
@@ -43,5 +43,5 @@ echo "包含 ${#PACK[@]} 项: ${PACK[*]}"
 tar czf "$OUT" -C data "${PACK[@]}"
 echo "完成: $OUT ($(du -h "$OUT" | cut -f1))"
 echo ""
-echo "下一步: 上传到 GitHub Release:"
-echo "  (用 gh CLI 或 scripts/upload-data-snapshot.sh)"
+echo "下一步: 上传到腾讯云服务器 (nginx 静态分发):"
+echo "  bash scripts/upload-data-snapshot.sh"

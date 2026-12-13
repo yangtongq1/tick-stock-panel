@@ -77,6 +77,8 @@ frontend/tsconfig*.tsbuildinfo
 
 # ===== Data files =====
 *.xlsx
+# 数据快照打包产物 (分发给服务器/GitHub Release 用, 不入库)
+data-snapshot.tar.gz
 
 # ===== Private deploy / 服务器私有信息(不开源) =====
 DEPLOY.md
