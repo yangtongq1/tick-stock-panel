@@ -50,7 +50,7 @@ export function Factors() {
     ? requestedTab as Tab
     : legacy?.tab ?? 'discover'
   const requestedView = searchParams.get('view') ?? legacy?.view
-  const discoverView = requestedView === 'single' || requestedView === 'mining' ? requestedView : 'batch'
+  const discoverView = requestedView === 'single' || requestedView === 'mining' || requestedView === 'alpha101' ? requestedView : 'batch'
   const requestedMode = (searchParams.get('mode') ?? legacy?.mode) as CreateMode | null
   const createMode: CreateMode = requestedMode === 'composite' ? 'composite' : 'editor'
   const focusFactor = activeTab === 'discover' ? searchParams.get('focus') ?? '' : ''
@@ -160,7 +160,7 @@ export function Factors() {
         )}
         {activeTab === 'library' && (
           <FactorLibrary
-            onInspect={factorId => patchParams({ tab: 'discover', view: 'batch', focus: factorId, edit: null, mode: null })}
+            onInspect={factorId => patchParams({ tab: 'discover', view: factorId.startsWith('alpha101_') ? 'alpha101' : 'batch', focus: factorId, edit: null, mode: null })}
             onEdit={factorId => patchParams({ tab: 'create', mode: 'editor', edit: factorId, focus: null, view: null })}
           />
         )}

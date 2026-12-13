@@ -1970,6 +1970,30 @@ export interface FactorBatchResult {
   error: string | null
 }
 
+// ===== Alpha101 因子 IC 诊断 (独立节点树引擎) =====
+export interface Alpha101ICFactor {
+  id: number
+  name: string
+  formula: string
+  needs_industry: boolean
+  ic_mean: number | null
+  ic_std: number | null
+  ic_ir: number | null
+  ic_pos: number | null
+  obs: number
+  t_stat: number | null
+  p_value: number | null
+  p_holm: number | null
+  p_bh: number | null
+  significant: boolean | null
+}
+
+export interface Alpha101ICResult {
+  days: number
+  factors: Alpha101ICFactor[]
+  note: string
+}
+
 // ===== Factor / strategy mining =====
 export type MiningBudgetProfile = 'exploratory' | 'balanced' | 'strict'
 export type MiningRunStatus =
@@ -3911,6 +3935,11 @@ export const api = {
     request<FactorRankAccountAttribution>(
       `/api/factor-rank/attribution/account?account=${encodeURIComponent(account)}&days=${days}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
       { timeoutMs: 180000 },
+    ),
+  factorRankAlpha101IC: (days = 250, factorIds?: string[]) =>
+    request<Alpha101ICResult>(
+      `/api/factor-rank/alpha101/ic?days=${days}${factorIds && factorIds.length ? `&factor_ids=${encodeURIComponent(factorIds.join(','))}` : ''}`,
+      { timeoutMs: 300000 },
     ),
 
   watchlistList: () => request<{ symbols: WatchlistEntry[] }>('/api/watchlist'),

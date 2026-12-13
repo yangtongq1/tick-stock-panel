@@ -1,12 +1,12 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowDown, ArrowUp, BookmarkPlus, ChevronsUpDown, Clock, Expand, Info, Layers3, ListFilter, ListPlus, Pickaxe, Play, Search, Sparkles, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, BookmarkPlus, ChevronsUpDown, Clock, Expand, FlaskConical, Info, Layers3, ListFilter, ListPlus, Pickaxe, Play, Search, Sparkles, X, Zap } from 'lucide-react'
 import { DatePicker } from '@/components/DatePicker'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
 import { WatchlistGroupMenu } from '@/components/WatchlistAddMenu'
-import { api, type FactorBatchItem, type FactorBatchResult, type FactorColumn } from '@/lib/api'
+import { api, type Alpha101ICFactor, type FactorBatchItem, type FactorBatchResult, type FactorColumn, type FactorLibraryItem } from '@/lib/api'
 import { fmtPct, priceColorClass } from '@/lib/format'
 import { QK } from '@/lib/queryKeys'
 import { selectableDefinitions, definitionOptionLabel } from '@/lib/definitionOptions'
@@ -25,7 +25,7 @@ const monthsAgo = (months: number) => {
 const TODAY = formatDate(new Date())
 const INPUT_CLS = 'w-full rounded-input border border-border bg-surface px-2.5 py-1.5 text-xs focus:border-accent focus:outline-none'
 
-type View = 'batch' | 'single' | 'mining'
+type View = 'batch' | 'single' | 'mining' | 'alpha101'
 type SortKey = 'ic' | 'ir' | 'return' | 't_nw' | 'win_rate' | 'drawdown'
 type Verdict = 'valid' | 'edge' | 'invalid' | 'error'
 
@@ -933,6 +933,224 @@ function FactorDetailPanel({ name, label, onClose, onFullscreen }: {
   )
 }
 
+/** α101 因子 IC 检验视图: 对 WorldQuant 101 Formulaic Alphas 逐个算逐日截面 Pearson IC。
+ *
+ *  与批量筛选 (registry 因子) 解耦 — α101 走独立节点树引擎, 结果由
+ *  `/api/factor-rank/alpha101/ic` 分批计算返回 (ic_mean/ic_std/ic_ir/ic_pos/obs
+ *  + t 检验 + Holm/BH 多重检验)。因子库「去检验」α101 因子会经 focus 参数直达并自动跑。 */
+function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
+  const catalog = useQuery({
+    queryKey: QK.factorLibrary('all'),
+    queryFn: () => api.factorLibrary(),
+    staleTime: 60_000,
+  })
+  const alphaFactors = useMemo<FactorLibraryItem[]>(
+    () => (catalog.data?.factors ?? []).filter(item => item.kind === 'alpha101'),
+    [catalog.data],
+  )
+  const [selected, setSelected] = useState<string[]>([])
+  const [query, setQuery] = useState('')
+  const [days, setDays] = useState(250)
+  const initSel = useRef(false)
+  const focusRan = useRef(false)
+  const run = useMutation({
+    mutationFn: (ids: string[]) => api.factorRankAlpha101IC(days, ids),
+  })
+
+  // 目录就绪后初始化选择集: focus 命中只选该因子, 否则全选
+  useEffect(() => {
+    if (initSel.current || !alphaFactors.length) return
+    initSel.current = true
+    if (focusFactor && alphaFactors.some(item => item.id === focusFactor)) {
+      setSelected([focusFactor])
+    } else {
+      setSelected(alphaFactors.map(item => item.id))
+    }
+  }, [alphaFactors, focusFactor])
+
+  // 因子库「去检验」直达: focus 命中即自动触发检验
+  useEffect(() => {
+    if (focusRan.current || !focusFactor || !alphaFactors.length) return
+    if (!alphaFactors.some(item => item.id === focusFactor)) return
+    focusRan.current = true
+    run.mutate([focusFactor])
+  }, [alphaFactors, focusFactor])
+
+  const deferredQuery = useDeferredValue(query)
+  const visible = useMemo(() => {
+    const keyword = deferredQuery.trim().toLowerCase()
+    return alphaFactors.filter(item => !keyword || `${item.id} ${item.label} ${item.formula}`.toLowerCase().includes(keyword))
+  }, [alphaFactors, deferredQuery])
+
+  const allSelected = alphaFactors.length > 0 && alphaFactors.every(item => selected.includes(item.id))
+  const toggle = (id: string) => setSelected(current => current.includes(id) ? current.filter(x => x !== id) : [...current, id])
+
+  const rows = run.data?.factors ?? []
+  const significantCount = rows.filter(item => item.significant).length
+  const verdictOf = (item: Alpha101ICFactor) => {
+    if (item.obs < 20) return { label: '样本不足', cls: 'bg-base text-muted' }
+    if (item.significant) return { label: '显著', cls: 'bg-bull/10 text-bull' }
+    return { label: '不显著', cls: 'bg-base text-muted' }
+  }
+
+  return (
+    <div className="grid h-full min-h-0 grid-cols-1 overflow-hidden rounded-card border border-border bg-surface/80 xl:grid-cols-[17rem_minmax(0,1fr)]">
+      <section className="flex min-h-0 flex-col border-b border-border bg-base/25 xl:border-b-0 xl:border-r">
+        <div className="shrink-0 space-y-2 border-b border-border/60 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-foreground">选择 α101 因子</div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[10px] text-muted">{selected.length}/{alphaFactors.length}</span>
+              <button
+                type="button"
+                onClick={() => setSelected(allSelected ? [] : alphaFactors.map(item => item.id))}
+                className="rounded-btn px-1.5 py-0.5 text-[10px] text-accent transition-colors hover:bg-accent/10"
+              >
+                {allSelected ? '清空' : '全选'}
+              </button>
+            </div>
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
+            <input
+              type="text"
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              placeholder="搜索因子 (编号/公式)"
+              className={`${INPUT_CLS} pl-7`}
+            />
+          </div>
+          <label className="flex items-center justify-between gap-2 text-[10px] text-muted">
+            <span>回看交易日</span>
+            <select value={days} onChange={event => setDays(Number(event.target.value))} className="rounded-input border border-border bg-surface px-2 py-1 text-[11px] focus:border-accent focus:outline-none">
+              <option value={250}>250 日</option>
+              <option value={500}>500 日</option>
+              <option value={750}>750 日</option>
+            </select>
+          </label>
+        </div>
+        <div className="max-h-[45vh] min-h-0 flex-1 overflow-y-auto px-3 py-2.5 xl:max-h-none">
+          {visible.map(item => {
+            const checked = selected.includes(item.id)
+            return (
+              <label
+                key={item.id}
+                className={`flex cursor-pointer items-center gap-2 rounded-btn px-1.5 py-1 text-xs transition-colors ${checked ? 'bg-accent/[0.08] text-foreground' : 'text-secondary hover:bg-elevated/50 hover:text-foreground'}`}
+              >
+                <input type="checkbox" checked={checked} onChange={() => toggle(item.id)} className="h-3.5 w-3.5 shrink-0 accent-accent" />
+                <span className="min-w-0 truncate font-mono" title={`${item.label} · ${item.formula}`}>{item.label}</span>
+                {item.needs_industry && (
+                  <span className="ml-auto shrink-0 text-[9px] text-amber-500" title="行业中性化因子 (面板需含行业归属)">行业</span>
+                )}
+              </label>
+            )
+          })}
+          {visible.length === 0 && <div className="py-4 text-center text-[10px] text-muted">无匹配因子</div>}
+        </div>
+        <div className="shrink-0 space-y-1.5 border-t border-border bg-surface/70 px-3 py-2.5">
+          <button
+            type="button"
+            onClick={() => run.mutate(selected)}
+            disabled={run.isPending || selected.length === 0}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-btn bg-accent px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5" />
+            {run.isPending ? '检验中…' : `检验 ${selected.length} 个因子`}
+          </button>
+          {run.isPending && <div className="text-center text-[10px] text-muted">α101 因子分批计算, 全量 101 个约需 1~3 分钟</div>}
+        </div>
+      </section>
+
+      <section className="min-w-0 bg-base/15 xl:overflow-y-auto">
+        {run.isPending && (
+          <div className="m-3 flex items-center gap-3 rounded-btn border border-accent/30 bg-accent/5 px-3 py-2.5 text-xs text-secondary">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent/25 border-t-accent" />
+            正在计算 {selected.length} 个 α101 因子并逐日截面计算 IC …
+          </div>
+        )}
+        {run.isError && (
+          <div className="m-3 rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">{String((run.error as Error).message)}</div>
+        )}
+        {run.data && rows.length > 0 && (
+          <div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-sm font-medium text-foreground">α101 IC 诊断</span>
+                  <span className="text-[10px] text-muted">{rows.length} 因子 · {run.data.days} 交易日</span>
+                </div>
+                <div className="mt-1 text-[11px] text-secondary">
+                  <span className="font-medium text-bull">{significantCount} 个显著</span>
+                  <span className="text-muted">（Holm 校正后 p&lt;0.05）· 按 |IR| 降序</span>
+                </div>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[860px] text-xs">
+                <thead className="sticky top-0 bg-elevated text-left text-[11px] text-secondary">
+                  <tr>
+                    <th className="w-12 px-3 py-2.5 text-center font-medium">排名</th>
+                    <th className="px-3 py-2.5 font-medium">因子</th>
+                    <th className="px-3 py-2.5 text-right font-medium" title="逐日截面 Pearson IC = corr(factor_t, next_ret) 的均值">IC 均值</th>
+                    <th className="px-3 py-2.5 text-right font-medium" title="IC 的标准差">IC 波动</th>
+                    <th className="px-3 py-2.5 text-right font-medium" title="IC 均值 ÷ IC 波动 (信息比率)">IR</th>
+                    <th className="px-3 py-2.5 text-right font-medium" title="IC > 0 的交易日占比">方向占比</th>
+                    <th className="px-3 py-2.5 text-right font-medium" title="有效截面样本数">obs</th>
+                    <th className="px-3 py-2.5 text-right font-medium" title="t = IR·√n 正态近似 t 值">t 值</th>
+                    <th className="px-3 py-2.5 text-right font-medium" title="Holm-Bonferroni 校正后 p 值 (FWER)">Holm p</th>
+                    <th className="w-20 px-3 py-2.5 text-center font-medium">结论</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((item, index) => {
+                    const verdict = verdictOf(item)
+                    return (
+                      <tr key={item.name} className="border-t border-border/70 transition-colors hover:bg-elevated/40">
+                        <td className="px-3 py-3 text-center font-mono text-muted">{index + 1}</td>
+                        <td className="px-3 py-3">
+                          <div className="font-medium text-foreground">
+                            α101_{String(item.id).padStart(3, '0')}
+                            {item.ic_mean != null && (
+                              item.ic_mean >= 0
+                                ? <span className="ml-1 text-bull" title="IC 为正: 值大看多">↑</span>
+                                : <span className="ml-1 text-bear" title="IC 为负: 值小看多 (反向)">↓</span>
+                            )}
+                            {item.needs_industry && <span className="ml-1 text-[9px] text-amber-500" title="行业中性化因子">行业</span>}
+                          </div>
+                          <div className="mt-0.5 max-w-md truncate font-mono text-[10px] text-muted" title={item.formula}>{item.formula}</div>
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono"><span className={priceColorClass(item.ic_mean)}>{item.ic_mean == null ? '—' : fmtPct(item.ic_mean)}</span></td>
+                        <td className="px-3 py-3 text-right font-mono text-secondary">{item.ic_std == null ? '—' : item.ic_std.toFixed(4)}</td>
+                        <td className="px-3 py-3 text-right font-mono text-foreground">{item.ic_ir == null ? '—' : item.ic_ir.toFixed(3)}</td>
+                        <td className="px-3 py-3 text-right font-mono text-secondary">{item.ic_pos == null ? '—' : fmtPct(item.ic_pos)}</td>
+                        <td className="px-3 py-3 text-right font-mono text-muted">{item.obs}</td>
+                        <td className="px-3 py-3 text-right font-mono">{item.t_stat == null ? '—' : item.t_stat.toFixed(2)}</td>
+                        <td className="px-3 py-3 text-right font-mono text-muted" title={`BH(FDR) q=${item.p_bh == null ? '—' : item.p_bh.toFixed(3)}`}>{item.p_holm == null ? '—' : item.p_holm.toFixed(3)}</td>
+                        <td className="px-3 py-3 text-center"><span className={`inline-flex rounded-btn px-1.5 py-0.5 text-[10px] font-medium ${verdict.cls}`}>{verdict.label}</span></td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        {!run.data && !run.isPending && !run.isError && (
+          <div className="m-3 rounded-card border border-border bg-surface/60 p-6 text-center">
+            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-fuchsia-500/15 text-fuchsia-400">
+              <FlaskConical className="h-5 w-5" />
+            </div>
+            <div className="mt-3 text-sm font-medium text-foreground">α101 因子 IC 检验</div>
+            <div className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-muted">
+              对 WorldQuant 101 Formulaic Alphas 逐个算逐日截面 Pearson IC，度量因子值与次日涨跌的历史关联强度。选好因子后点「检验」，负 IC 反向使用同样有效。
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}
+
 export function FactorDiscovery({ focusFactor, initialView = 'batch' }: { focusFactor?: string; initialView?: View } = {}) {
   const [view, setView] = useState<View>(initialView)
   const [detailFactor, setDetailFactor] = useState('momentum_20d')
@@ -983,6 +1201,12 @@ export function FactorDiscovery({ focusFactor, initialView = 'batch' }: { focusF
   useEffect(() => {
     if (!focusFactor || focusHandled.current) return
     focusHandled.current = true
+    // α101 因子走独立引擎: 切到 α101 视图 (由 Alpha101Discovery 聚焦并自动检验),
+    // 而不是打开 registry 引擎的单因子详情面板。
+    if (focusFactor.startsWith('alpha101_')) {
+      setView('alpha101')
+      return
+    }
     setDetail({ name: focusFactor, label: '' })
   }, [focusFactor])
   const openFullscreen = (factorName: string, _label: string) => {
@@ -1022,6 +1246,7 @@ export function FactorDiscovery({ focusFactor, initialView = 'batch' }: { focusF
         <div className="inline-flex rounded-btn border border-border bg-surface/80 p-0.5">
           {([
             ['batch', '批量筛选', ListFilter],
+            ['alpha101', 'α101 因子', FlaskConical],
             ['mining', '挖掘工作台', Pickaxe],
           ] as const).map(([value, label, Icon]) => (
             <button
@@ -1038,7 +1263,7 @@ export function FactorDiscovery({ focusFactor, initialView = 'batch' }: { focusF
             </button>
           ))}
         </div>
-        {view !== 'mining' && (
+        {view !== 'mining' && view !== 'alpha101' && (
           <button
             type="button"
             onClick={() => setAutoOpen(true)}
@@ -1074,6 +1299,11 @@ export function FactorDiscovery({ focusFactor, initialView = 'batch' }: { focusF
         {view === 'single' && (
           <div className="h-full">
             <FactorBacktest key={detailFactor} initialFactorName={detailFactor} autoRun />
+          </div>
+        )}
+        {view === 'alpha101' && (
+          <div className="h-full">
+            <Alpha101Discovery focusFactor={focusFactor} />
           </div>
         )}
         {view === 'mining' && (

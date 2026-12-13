@@ -3677,6 +3677,155 @@ def alpha101_values(
     }
 
 
+@router.get("/alpha101/ic")
+def alpha101_ic(
+    request: Request,
+    days: int = Query(default=250, ge=60, le=750, description="回看交易日数"),
+    factor_ids: str | None = Query(default=None, description="逗号分隔因子 id 或 name (如 1,2,3 或 alpha101_001), 默认全部 101 个"),
+):
+    """Alpha101 因子 IC/IR 诊断：逐因子算逐日截面 Pearson IC = corr(factor_t, next_ret)。
+
+    Alpha101 走独立节点树引擎 (不走 registry DSL), 无法复用 /ic/factors 的因子面板,
+    故单独端点分批计算 (每批 15 个因子, 算完即释放因子列以控制内存)。统计口径与
+    /ic/factors 完全一致: ic_mean/ic_std/ic_ir/ic_pos/obs, 附 t=IR·√n 正态近似双边
+    p 值 + Holm(FWER)/BH(FDR) 多重检验校正。行业中性化因子 (19 个) 仅在面板含行业
+    归属时计算, 否则 obs=0。
+    """
+    import numpy as np
+    from app.backtest.engine import history_load_start
+    from app.strategy.alpha101 import ALPHA101, compute_alpha101, alpha101_metadata
+    from app.strategy.stat_tests import benjamini_hochberg, holm_correction, ic_t_test
+
+    # factor_ids 兼容两种写法: 纯数字 id (1/2/...) 或 name (alpha101_001/...)
+    ids: list[int] | None = None
+    if factor_ids:
+        parsed: list[int] = []
+        for x in factor_ids.split(","):
+            x = x.strip()
+            if not x:
+                continue
+            if x.isdigit():
+                parsed.append(int(x))
+            elif x.startswith("alpha101_") and x.split("_")[-1].isdigit():
+                parsed.append(int(x.split("_")[-1]))
+        if parsed:
+            ids = parsed
+
+    meta = {f["id"]: f for f in alpha101_metadata()}
+    target = sorted(ALPHA101) if ids is None else [i for i in sorted(ALPHA101) if i in ids]
+
+    engine = _get_engine(request)
+    today = cn_today()
+    start = history_load_start(engine, today, "stock", bars=days, minimum_days=400)
+    cols = ["symbol", "date", "open", "high", "low", "close", "volume", "amount", "turnover_rate"]
+    panel = engine.load_panel(None, start, today, columns=cols, asset_type="stock")
+    if panel.is_empty():
+        return {"days": 0, "factors": [], "note": "面板为空, 无可用数据。"}
+
+    panel = panel.sort(["symbol", "date"]).with_columns(
+        (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
+    )
+
+    industry_map = _load_industry_map(engine)
+    if not industry_map.is_empty():
+        panel = panel.join(industry_map, on="symbol", how="left")
+    has_industry = "industry" in panel.columns
+
+    base_cols = ["symbol", "date", "next_ret", "open", "high", "low", "close",
+                 "volume", "amount", "turnover_rate"]
+    if has_industry:
+        base_cols.append("industry")
+
+    def _ic_expr(col: str) -> pl.Expr:
+        dx = pl.col(col) - pl.col(col).mean()
+        dy = pl.col("next_ret") - pl.col("next_ret").mean()
+        cov = (dx * dy).mean()
+        vx = (dx * dx).mean()
+        vy = (dy * dy).mean()
+        return cov / (vx.sqrt() * vy.sqrt())
+
+    recs: dict[int, dict] = {}
+    batch = 15
+    for i in range(0, len(target), batch):
+        chunk = target[i:i + batch]
+        sub = panel.select(base_cols)
+        out = compute_alpha101(sub, factor_ids=chunk)
+        for c in out.columns:
+            if not c.startswith("alpha101"):
+                continue
+            fid = int(c.split("_")[-1])
+            ic = (
+                out.filter(pl.col("next_ret").is_not_null() & pl.col(c).is_not_null())
+                .group_by("date")
+                .agg(_ic_expr(c).alias("ic"))
+                .sort("date")
+                .drop_nulls(subset=["ic"])
+            )
+            series = ic["ic"].to_numpy()
+            series = series[np.isfinite(series)]
+            rec: dict = {"obs": int(series.size)}
+            if series.size < 20:
+                rec.update({"ic_mean": None, "ic_std": None, "ic_ir": None, "ic_pos": None,
+                            "t_stat": None, "p_value": None})
+            else:
+                m = float(np.mean(series))
+                s = float(np.std(series, ddof=1))
+                ir = m / s if s > 1e-12 else 0.0
+                tt = ic_t_test(series)
+                rec.update({
+                    "ic_mean": round(m, 6),
+                    "ic_std": round(s, 6),
+                    "ic_ir": round(ir, 6),
+                    "ic_pos": round(float((series > 0).mean()), 4),
+                    "t_stat": round(tt["t_stat"], 4) if tt["t_stat"] is not None else None,
+                    "p_value": round(tt["p_value"], 6) if tt["p_value"] is not None else None,
+                })
+            recs[fid] = rec
+
+    # 依 target 顺序产出结果 + 收集 p 值做多重检验校正
+    out_list: list[dict] = []
+    p_list: list[float | None] = []
+    for fid in target:
+        m = meta.get(fid)
+        name = m["name"] if m else f"alpha101_{fid:03d}"
+        formula = m["formula"] if m else ""
+        needs_industry = bool(m and m["needs_industry"])
+        rec = recs.get(fid)
+        if rec is None:
+            out_list.append({
+                "id": fid, "name": name, "formula": formula, "needs_industry": needs_industry,
+                "obs": 0, "ic_mean": None, "ic_std": None, "ic_ir": None, "ic_pos": None,
+                "t_stat": None, "p_value": None, "p_holm": None, "p_bh": None, "significant": None,
+            })
+            p_list.append(None)
+            continue
+        out_list.append({
+            "id": fid, "name": name, "formula": formula, "needs_industry": needs_industry,
+            **rec, "p_holm": None, "p_bh": None, "significant": None,
+        })
+        p_list.append(rec.get("p_value"))
+
+    valid_idx = [i for i, p in enumerate(p_list) if p is not None]
+    if valid_idx:
+        p_arr = np.array([p_list[i] for i in valid_idx], dtype=np.float64)
+        holm = holm_correction(p_arr)
+        bh = benjamini_hochberg(p_arr)
+        for k, idx in enumerate(valid_idx):
+            out_list[idx]["p_holm"] = round(float(holm[k]), 6)
+            out_list[idx]["p_bh"] = round(float(bh[k]), 6)
+            out_list[idx]["significant"] = bool(holm[k] < 0.05)
+
+    # 按 |IC_IR| 降序 (None 排最后), 便于一眼看到有效因子
+    out_list.sort(key=lambda r: (r["ic_ir"] is None, -(r["ic_ir"] or 0.0)))
+
+    n_days = int(panel.select("date").unique().height)
+    return {
+        "days": n_days,
+        "factors": out_list,
+        "note": "Alpha101 逐因子 IC 诊断: t=IR·√n 正态近似双边 p 值; p_holm=Holm-Bonferroni(FWER)、p_bh=Benjamini-Hochberg(FDR) 多重检验校正; significant=Holm 校正后 p<0.05。行业中性化因子(19个)在无行业归属时 obs=0。",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Alpha191 因子库 (GTJA 191 短周期价量因子)
 # ---------------------------------------------------------------------------

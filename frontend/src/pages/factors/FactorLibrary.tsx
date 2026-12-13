@@ -256,23 +256,14 @@ function FactorCard({
               {item.archived ? <><ArchiveRestore className="h-3 w-3" />恢复</> : <><Archive className="h-3 w-3" />归档</>}
             </button>
           )}
-          {item.kind === 'alpha101' ? (
-            <span
-              className="inline-flex items-center gap-0.5 rounded-btn px-2 py-1 text-[10px] text-fuchsia-400/80"
-              title="α101 因子由独立节点树引擎计算（不走因子 DSL），暂不支持单因子检验"
-            >
-              独立引擎
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={event => { event.stopPropagation(); onInspect(item.id) }}
-              className="inline-flex items-center gap-0.5 rounded-btn px-2 py-1 text-[10px] text-accent transition-colors hover:bg-accent/10"
-              title="去检验该因子（切到发现页并只选它）"
-            >
-              去检验 <ArrowRight className="h-3 w-3" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={event => { event.stopPropagation(); onInspect(item.id) }}
+            className="inline-flex items-center gap-0.5 rounded-btn px-2 py-1 text-[10px] text-accent transition-colors hover:bg-accent/10"
+            title={item.kind === 'alpha101' ? '去检验该 α101 因子（切到发现页 α101 视图）' : '去检验该因子（切到发现页并只选它）'}
+          >
+            去检验 <ArrowRight className="h-3 w-3" />
+          </button>
         </div>
       </div>
     </div>
@@ -524,9 +515,8 @@ function FactorDetailModal({
         <button
           type="button"
           onClick={() => { onClose(); onInspect(item.id) }}
-          disabled={item.kind === 'alpha101'}
-          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-btn bg-accent px-2.5 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-accent"
-          title={item.kind === 'alpha101' ? 'α101 因子由独立引擎计算，暂不支持单因子检验' : '到发现页对该因子跑批量检验'}
+          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-btn bg-accent px-2.5 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-accent/90"
+          title={item.kind === 'alpha101' ? '到发现页 α101 视图对该因子跑 IC 检验' : '到发现页对该因子跑批量检验'}
         >
           检验此因子 <ArrowRight className="h-3 w-3" />
         </button>
