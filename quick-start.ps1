@@ -113,14 +113,22 @@ $snapBase = "http://111.231.6.13/tsp-snapshot"
 $snapFallback = "https://github.com/yangtongq1/tick-stock-panel/releases/download/data-snapshot"
 $snapFile = Join-Path $Root $snapName
 $klineDir = Join-Path $Root "data\kline_daily"
-$hasData = (Test-Path $klineDir) -and (@(Get-ChildItem $klineDir -Directory -ErrorAction SilentlyContinue).Count -gt 0)
+# 完整性判断: 不仅看目录非空, 还要校验日K分区数是否充足。
+# 快照全量约 260+ 个交易日; 若本机残留旧数据(如某次下载中断只留了 244 天),
+# 仅判"非空"会误跳过下载, 导致长期缺十几个工作日。故低于阈值一律重新下载合并补齐。
+$klineDays = @(Get-ChildItem $klineDir -Directory -Filter "date=*" -ErrorAction SilentlyContinue).Count
+$MIN_KLINE_DAYS = 250
+$hasData = (Test-Path $klineDir) -and ($klineDays -ge $MIN_KLINE_DAYS)
 
 if ($hasData) {
-    Write-Host "行情数据已存在, 跳过下载"
+    Write-Host "行情数据完整 ($klineDays 天), 跳过下载"
 } else {
+    if ($klineDays -gt 0) {
+        Write-Host "行情数据不完整 (仅 $klineDays 天), 重新下载快照补齐..." -ForegroundColor Yellow
+    }
     # 关闭 IWR 进度条, 避免 64MB 分片下载时控制台刷屏
     $ProgressPreference = "SilentlyContinue"
-    Write-Host "行情数据为空 → 下载核心行情快照 (优先服务器, 失败走 GitHub Release)"
+    Write-Host "下载核心行情快照 (优先服务器, 失败走 GitHub Release)"
     Write-Host "  (~264MB, 首次约 2-15 分钟, 视网络)"
 
     # 依次下载 part00, part01, ... 直到遇到不存在的分片(404)为止
@@ -258,12 +266,12 @@ try {
   Write-Host "[tsp] 扩展数据表: 查询失败 (不影响核心功能)"
 }
 
-# 首次指标重建: enriched 派生数据 (涨幅榜/成交额榜/筛选/监控等依赖) 不在快照内,
-# 首次启动若为空则自动触发盘后管道 — 后台拉增量补缺口 + 全量重建 enriched。
-# 异步触发立即返回, 不阻塞启动; 完成后榜单/筛选即有数据。
+# 首次指标重建: enriched 派生数据 (涨幅榜/成交额榜/筛选/监控等依赖) 已随快照分发,
+# 但若本机残留旧快照导致 enriched 天数不足 (低于 MIN_KLINE_DAYS), 同样触发盘后管道
+# 后台补缺口 + 重建 enriched, 完成后榜单/筛选即有数据。
 $enrichedDays = @(Get-ChildItem "$Root\data\kline_daily_enriched" -Directory -Filter "date=*" -ErrorAction SilentlyContinue).Count
-if ($enrichedDays -eq 0) {
-  Write-Host "[tsp] 首次初始化: 指标数据(enriched)为空, 自动触发盘后管道 (后台补数据+重建指标)..."
+if ($enrichedDays -lt $MIN_KLINE_DAYS) {
+  Write-Host "[tsp] 指标数据(enriched)不足 ($enrichedDays 天), 自动触发盘后管道 (后台补数据+重建指标)..."
   try { Invoke-RestMethod -Uri "http://127.0.0.1:3018/api/pipeline/run" -Method Post -TimeoutSec 10 | Out-Null } catch { }
   Write-Host "[tsp]   已触发, 约 10-30 分钟完成, 进度见「数据 → 任务」; 完成前榜单/筛选可能为空"
 }

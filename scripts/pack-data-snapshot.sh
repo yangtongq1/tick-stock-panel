@@ -8,14 +8,18 @@
 #   kline_minute       分钟线历史 (上游 aksource 只保留最近 ~320 根, 历史不可重拉)
 #   kline_daily        日K
 #   kline_index_daily  指数日K
+#   kline_daily_enriched  日K派生指标 (成交榜/涨幅榜/筛选/监控直接依赖)
+#   kline_index_enriched  指数派生指标
 #   financials         财务
 #   ext_data           扩展数据 (龙虎榜/股东户数/人气榜历史等)
 #   instruments*       标的维表 (含流通股本)
 #   adj_factor         复权因子
 #   depth5             五档快照
 #   data_sources/user_data/strategies/paper/job_store  配置与模拟盘
-# 排除 (可派生/运行时/无意义):
-#   logs(513MB) / kline_*_enriched / backtest_* / ai_cache / screener_results 等
+# 排除 (运行时/无意义):
+#   logs(513MB) / backtest_* / ai_cache / screener_results / kline_etf_* 等
+# 注: enriched 随快照分发是为了"clone 即得"榜单/筛选数据, 避免新机器首启
+#     还要等 10-30 分钟后台重建; 体积增量约 70MB, 可接受。
 #
 # 用法:  bash scripts/pack-data-snapshot.sh [输出路径]
 set -euo pipefail
@@ -25,6 +29,7 @@ OUT="${1:-$ROOT/data-snapshot.tar.gz}"
 
 INCLUDE=(
   kline_minute kline_daily kline_index_daily
+  kline_daily_enriched kline_index_enriched
   financials ext_data
   instruments instruments_etf instruments_index
   adj_factor depth5

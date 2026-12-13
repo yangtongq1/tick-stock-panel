@@ -50,10 +50,15 @@ echo "== 数据快照 =="
 SNAP="data-snapshot.tar.gz"
 BASE="http://111.231.6.13/tsp-snapshot"
 BASE_FALLBACK="https://github.com/yangtongq1/tick-stock-panel/releases/download/data-snapshot"
-if [ -d data/kline_daily ] && [ -n "$(ls -A data/kline_daily 2>/dev/null)" ]; then
-  echo "行情数据已存在, 跳过下载"
+# 完整性判断: 不仅看目录非空, 还校验日K分区数是否充足。
+# 快照全量约 260+ 交易日; 残留旧数据(如 244 天)会被误判为"已有"而跳过下载,
+# 导致长期缺十几个工作日。故低于阈值一律重新下载合并补齐。
+KLINE_DAYS=$(ls -d data/kline_daily/date=* 2>/dev/null | wc -l | tr -d ' ')
+MIN_KLINE_DAYS=250
+if [ -d data/kline_daily ] && [ "${KLINE_DAYS:-0}" -ge "$MIN_KLINE_DAYS" ]; then
+  echo "行情数据完整 (${KLINE_DAYS} 天), 跳过下载"
 elif command -v curl >/dev/null; then
-  echo "行情数据为空 → 下载核心行情快照 (优先服务器, 失败走 GitHub Release)"
+  echo "下载核心行情快照 (优先服务器, 失败走 GitHub Release)"
   echo "  (~250MB, 首次约 2-15 分钟, 视网络)"
   # 依次下载 part00, part01, ... 直到遇到不存在的分片(404)为止; 输出已下载片数
   fetch_parts() { # $1=base url
@@ -125,12 +130,12 @@ fi
 EXT_COUNT=$(curl -s --max-time 5 http://127.0.0.1:3018/api/ext-data 2>/dev/null | grep -o '"id"' | wc -l | tr -d ' ')
 [ -n "$EXT_COUNT" ] && [ "$EXT_COUNT" -gt 0 ] 2>/dev/null && echo "[tsp] 扩展数据表: $EXT_COUNT 张"
 
-# 首次指标重建: enriched 派生数据 (涨幅榜/成交额榜/筛选/监控等依赖) 不在快照内,
-# 首次启动若为空则自动触发盘后管道 — 后台拉增量补缺口 + 全量重建 enriched。
+# 首次指标重建: enriched 派生数据 (涨幅榜/成交额榜/筛选/监控等依赖) 已随快照分发,
+# 但若本机残留旧快照导致 enriched 天数不足, 同样触发盘后管道后台补缺口 + 重建 enriched。
 # 异步触发立即返回, 不阻塞启动; 完成后榜单/筛选即有数据。
 ENRICHED_DAYS=$(ls -d data/kline_daily_enriched/date=* 2>/dev/null | wc -l | tr -d ' ')
-if [ "${ENRICHED_DAYS:-0}" -eq 0 ]; then
-  echo "[tsp] 首次初始化: 指标数据(enriched)为空, 自动触发盘后管道 (后台补数据+重建指标)..."
+if [ "${ENRICHED_DAYS:-0}" -lt "$MIN_KLINE_DAYS" ]; then
+  echo "[tsp] 指标数据(enriched)不足 (${ENRICHED_DAYS} 天), 自动触发盘后管道 (后台补数据+重建指标)..."
   curl -s --max-time 10 -X POST http://127.0.0.1:3018/api/pipeline/run -o /dev/null 2>/dev/null || true
   echo "[tsp]   已触发, 约 10-30 分钟完成, 进度见「数据 → 任务」; 完成前榜单/筛选可能为空"
 fi
