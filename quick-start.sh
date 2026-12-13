@@ -125,6 +125,16 @@ fi
 EXT_COUNT=$(curl -s --max-time 5 http://127.0.0.1:3018/api/ext-data 2>/dev/null | grep -o '"id"' | wc -l | tr -d ' ')
 [ -n "$EXT_COUNT" ] && [ "$EXT_COUNT" -gt 0 ] 2>/dev/null && echo "[tsp] 扩展数据表: $EXT_COUNT 张"
 
+# 首次指标重建: enriched 派生数据 (涨幅榜/成交额榜/筛选/监控等依赖) 不在快照内,
+# 首次启动若为空则自动触发盘后管道 — 后台拉增量补缺口 + 全量重建 enriched。
+# 异步触发立即返回, 不阻塞启动; 完成后榜单/筛选即有数据。
+ENRICHED_DAYS=$(ls -d data/kline_daily_enriched/date=* 2>/dev/null | wc -l | tr -d ' ')
+if [ "${ENRICHED_DAYS:-0}" -eq 0 ]; then
+  echo "[tsp] 首次初始化: 指标数据(enriched)为空, 自动触发盘后管道 (后台补数据+重建指标)..."
+  curl -s --max-time 10 -X POST http://127.0.0.1:3018/api/pipeline/run -o /dev/null 2>/dev/null || true
+  echo "[tsp]   已触发, 约 10-30 分钟完成, 进度见「数据 → 任务」; 完成前榜单/筛选可能为空"
+fi
+
 echo ""
 echo "======================================"
 echo " 系统已就绪 → http://localhost:3018"

@@ -258,6 +258,16 @@ try {
   Write-Host "[tsp] 扩展数据表: 查询失败 (不影响核心功能)"
 }
 
+# 首次指标重建: enriched 派生数据 (涨幅榜/成交额榜/筛选/监控等依赖) 不在快照内,
+# 首次启动若为空则自动触发盘后管道 — 后台拉增量补缺口 + 全量重建 enriched。
+# 异步触发立即返回, 不阻塞启动; 完成后榜单/筛选即有数据。
+$enrichedDays = @(Get-ChildItem "$Root\data\kline_daily_enriched" -Directory -Filter "date=*" -ErrorAction SilentlyContinue).Count
+if ($enrichedDays -eq 0) {
+  Write-Host "[tsp] 首次初始化: 指标数据(enriched)为空, 自动触发盘后管道 (后台补数据+重建指标)..."
+  try { Invoke-RestMethod -Uri "http://127.0.0.1:3018/api/pipeline/run" -Method Post -TimeoutSec 10 | Out-Null } catch { }
+  Write-Host "[tsp]   已触发, 约 10-30 分钟完成, 进度见「数据 → 任务」; 完成前榜单/筛选可能为空"
+}
+
 Write-Host ""
 Write-Host "======================================" -ForegroundColor Green
 Write-Host " 系统已就绪 → http://localhost:3018"
