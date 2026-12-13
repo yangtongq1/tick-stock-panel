@@ -121,6 +121,34 @@ def test_no_git_repo_skips_safely(tmp_path):
     assert "git" in result["detail"]
 
 
+def test_snapshot_skips_without_ssh_key(tmp_path, monkeypatch):
+    """无 wiki_deploy 密钥 (非作者机) → publish_snapshot 静默跳过 (不打包不上传)。"""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run(repo, "init", "-b", "main")
+    _run(repo, "config", "user.email", "t@t")
+    _run(repo, "config", "user.name", "t")
+    (repo / "data").mkdir()
+
+    fake_home = tmp_path / "fakehome"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    result = data_publish.publish_snapshot(repo / "data")
+    assert result["ok"] is True
+    assert result["pushed"] is False
+    assert "密钥" in result["detail"] or "wiki_deploy" in result["detail"]
+
+
+def test_snapshot_skips_without_git_repo(tmp_path, monkeypatch):
+    """数据目录不在 git 仓库 → publish_snapshot ok=False 不抛异常。"""
+    data_dir = tmp_path / "standalone" / "data"
+    data_dir.mkdir(parents=True)
+    result = data_publish.publish_snapshot(data_dir)
+    assert result["ok"] is False
+    assert "git" in result["detail"]
+
+
 def test_staged_foreign_changes_not_swept_into_data_commit(tmp_path):
     """开发者手动 add 的代码改动 (暂存区异物) 不会被数据发布 commit 捎带。"""
     local, remote = _init_repo_with_remote(tmp_path)
