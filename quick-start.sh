@@ -2,7 +2,7 @@
 # tick-stock-panel 一键部署脚本 (Linux / macOS / Git Bash)
 # 目标: git clone 后只需这一条命令 → 浏览器打开 http://localhost:3018 即是完整系统
 # 零前置依赖: uv 缺失自动装, Python 3.12 由 uv 托管下载 (系统无需装过 Python);
-# 前端构建产物 (frontend/dist) 与行情数据均随仓库分发 → 无需 Node。
+# 前端构建产物 (frontend/dist) 随仓库分发 → 无需 Node; 行情数据经 GitHub Release 快照自动下载。
 #
 # 用法:  ./quick-start.sh           首次/日常启动 (幂等)
 #        ./quick-start.sh rebuild   重建前端 (需要 Node 20+; 仅改前端代码时用)
@@ -42,6 +42,42 @@ if [ "$REBUILD" = "rebuild" ] || [ ! -f frontend/dist/index.html ]; then
   (cd frontend && pnpm install --silent && pnpm build)
 else
   echo "使用仓库自带构建产物, 跳过 (重建: ./quick-start.sh rebuild, 需 Node)"
+fi
+
+# 数据快照: data 为空时自动从 GitHub Release 下载核心行情 (分片), 实现 clone 即得。
+echo "== 数据快照 =="
+SNAP="data-snapshot.tar.gz"
+BASE="https://github.com/yangtongq1/tick-stock-panel/releases/download/data-snapshot"
+if [ -d data/kline_daily ] && [ -n "$(ls -A data/kline_daily 2>/dev/null)" ]; then
+  echo "行情数据已存在, 跳过下载"
+elif command -v curl >/dev/null; then
+  echo "行情数据为空 → 从 GitHub Release 下载分片 (github.com, 失败走 ghfast 镜像)"
+  echo "  (~250MB, 首次约 1-5 分钟, 视网络)"
+  # 依次下载 part00, part01, ... 直到遇到不存在的分片(404)为止; 输出已下载片数
+  fetch_parts() { # $1=base url
+    local base="$1" i=0 part
+    while true; do
+      part=$(printf "part%02d" "$i")
+      if curl -L --fail --retry 2 -o "$SNAP.$part" "$base/$SNAP.$part"; then
+        i=$((i+1))
+      else
+        rm -f "$SNAP.$part"
+        break
+      fi
+    done
+    echo "$i"
+  }
+  NP=$(fetch_parts "$BASE")
+  [ "$NP" -eq 0 ] && NP=$(fetch_parts "https://ghfast.top/$BASE")
+  if [ "$NP" -gt 0 ]; then
+    cat "$SNAP".part* > "$SNAP" && rm -f "$SNAP".part*
+    tar xzf "$SNAP" -C data && rm -f "$SNAP"
+    echo "数据快照解压完成 (${NP} 片)"
+  else
+    echo "警告: 数据快照下载失败, 后端将启动但行情需自行拉取 (见 QUICKSTART)"
+  fi
+else
+  echo "警告: 缺少 curl, 无法下载数据快照 (见 QUICKSTART)"
 fi
 
 echo "== 5/6 启动服务 =="
@@ -93,10 +129,10 @@ echo " 系统已就绪 → http://localhost:3018"
 echo " (页面+API 同一地址; 局域网用本机 IP:3018)"
 echo ""
 echo " 已自动包含:"
-echo "   行情数据 (随仓库自带全量历史, 每日自动增量+断档补拉)"
+echo "   行情数据 (首启自动下载全量历史快照, 每日自动增量+断档补拉)"
 echo "   连板梯队/涨停池/资金流 (启动自动播种, 失败自动退避重试)"
 echo "   概念/行业板块 (东财聚合, 每日自动更新)"
-echo "   模拟盘持仓 (随仓库分发, 直接可看)"
+echo "   模拟盘持仓 (随数据快照分发, 直接可看)"
 echo ""
 echo " 数据源 http://localhost:3021 (免费, 无需账号)"
 echo " 日志: data/logs/ (backend / aksource)"

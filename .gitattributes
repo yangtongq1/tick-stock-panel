@@ -1,3 +1,5 @@
+# 脚本统一 LF, 保证 Linux/macOS 上 clone 后 bash 可直接执行 (不依赖各机 autocrlf)
+*.sh text eol=lf
 backend/uv.lock text eol=lf
 frontend/dist/** -text
 # .ps1 含中文且面向 Windows PowerShell 5.1: 强制 CRLF。

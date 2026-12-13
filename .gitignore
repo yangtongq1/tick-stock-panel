@@ -52,6 +52,9 @@ backend/data/**
 # 不入库: 全部行情/财务/除权/扩展数据快照/paper 模拟盘/用户私有/运行时状态。
 data/**
 !data/.gitkeep
+# 数据源 schema 配置(无敏感信息)随 git 分发, 供 quick-start 启动 aksource 3021 免费源
+!data/data_sources/
+!data/data_sources/aksource.yaml
 
 # ===== Secrets =====
 .env
