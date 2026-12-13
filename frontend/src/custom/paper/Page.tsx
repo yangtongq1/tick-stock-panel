@@ -28,6 +28,7 @@ import { boardTag } from '@/components/stock-table/primitives'
 import { PageHeader } from '@/components/PageHeader'
 import { Modal } from '@/components/Modal'
 import { StrategyExecutionPanel } from './StrategyExecutionPanel'
+import { RankExecutionPanel } from './RankExecutionPanel'
 import { executionApi, executionListKey } from './executionClient'
 
 const ORDER_TYPE_LABEL: Record<string, string> = {
@@ -2476,6 +2477,7 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
           {/* 右列: 下单 + 自动跟单 + 策略对比 */}
           <div className="space-y-4">
             <StrategyExecutionPanel key={acc} account={acc} />
+            <RankExecutionPanel key={`rank-${acc}`} account={acc} />
             <OrderForm acc={acc} holdings={holdings} onDone={invalidateAll} />
             <details className="rounded-card border border-border bg-surface p-3">
               <summary className="cursor-pointer text-xs text-muted">旧事件跟单（兼容保留）</summary>

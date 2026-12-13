@@ -347,6 +347,25 @@ export interface KlineDailyLatestResponse {
   quote_freshness?: QuoteFreshness | null
 }
 
+/** 筹码分布 (CYQ) — /api/kline/cyq */
+export interface KlineCyqResponse {
+  symbol: string
+  name?: string | null
+  as_of: string
+  lookback_days: number
+  buckets: number
+  last_price: number | null
+  price_low: number
+  price_high: number
+  prices: number[]
+  ratios: number[]
+  profit_ratio: number
+  avg_cost: number
+  cost_70: [number, number]
+  cost_90: [number, number]
+  concentration: number
+}
+
 // ===== Watchlist =====
 export interface WatchlistEntry {
   symbol: string
@@ -410,6 +429,67 @@ export interface FactorRankPerformance {
   short: FactorRankLeg
   weights: Record<string, number>
   preset: string
+}
+
+/** 真实模拟账户绩效归因（/attribution/account） */
+export interface FactorRankAccountAttribution {
+  account: string
+  note?: string
+  brinson?: {
+    allocation: number
+    selection: number
+    interaction: number
+    excess_return: number
+    portfolio_return: number
+    benchmark_return: number
+    identity_check: number
+    sectors: Array<{
+      sector: string
+      port_weight: number
+      bench_weight: number
+      port_return: number
+      bench_return: number
+      allocation: number
+      selection: number
+      interaction: number
+    }>
+  }
+  factor?: {
+    factors: Array<{ factor: string; exposure: number; factor_return: number; contribution: number }>
+    total_attributed: number
+    active_factor_count: number
+  }
+  cost?: {
+    turnover: number | null
+    realized_total_fee: number
+    commission?: number
+    stamp_tax?: number
+    actual_slippage?: number
+    cost_drag_bps: number | null
+    note?: string
+  }
+  fills?: {
+    n_fills: number
+    n_buys: number
+    n_sells: number
+    buy_notional: number
+    sell_notional: number
+    total_fee: number
+    commission: number
+    stamp_tax: number
+    actual_slippage: number
+    turnover: number | null
+  }
+  nav?: {
+    n_points: number
+    period_return: number | null
+    benchmark_return: number | null
+    excess_return: number | null
+    annualized_return: number | null
+    annualized_vol: number | null
+    max_drawdown: number | null
+  }
+  holdings?: Array<{ symbol: string; weight: number; market_value: number }>
 }
 
 /** 滚动 IC 稳定性诊断 — 单段明细 */
@@ -3636,6 +3716,10 @@ export const api = {
     request<KlineDailyLatestResponse>(
       `/api/kline/daily/latest?symbol=${encodeURIComponent(symbol)}`,
     ),
+  klineCyq: (symbol: string, buckets = 120, lookback = 210) =>
+    request<KlineCyqResponse>(
+      `/api/kline/cyq?symbol=${encodeURIComponent(symbol)}&buckets=${buckets}&lookback=${lookback}`,
+    ),
   klineDailyBatch: (symbols: string[], days = 12) =>
     request<{ data: Record<string, KlineRow[]> }>('/api/kline/daily-batch', {
       method: 'POST',
@@ -3821,6 +3905,11 @@ export const api = {
     }),
   factorRankMacro: () => request<FactorRankMacro>('/api/factor-rank/macro'),
   factorRankGold: () => request<FactorRankGold>('/api/factor-rank/gold'),
+  factorRankAttributionAccount: (account = 'default', days = 250, preset?: string) =>
+    request<FactorRankAccountAttribution>(
+      `/api/factor-rank/attribution/account?account=${encodeURIComponent(account)}&days=${days}${preset ? `&preset=${encodeURIComponent(preset)}` : ''}`,
+      { timeoutMs: 180000 },
+    ),
 
   watchlistList: () => request<{ symbols: WatchlistEntry[] }>('/api/watchlist'),
   watchlistAdd: (symbol: string, note = '', groupId?: string | null) =>

@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, RefreshCw, Clock, LineChart, Star, RadioTower, Maximize2, Minimize2, Activity } from 'lucide-react'
+import { X, RefreshCw, Clock, LineChart, Star, RadioTower, Maximize2, Minimize2, Activity, Layers } from 'lucide-react'
 import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
@@ -12,6 +12,7 @@ import { StockPanel, getDefaultRange } from '@/components/StockPanel'
 import { NavPager, NavWrapToast } from '@/components/NavPager'
 import { WatchlistAddMenu } from '@/components/WatchlistAddMenu'
 import { StockMultiDayIntradayChart } from '@/components/StockMultiDayIntradayChart'
+import { ChipDistributionChart } from '@/components/ChipDistributionChart'
 import { DatePicker } from '@/components/DatePicker'
 import { RuleEditor } from '@/components/monitor/RuleEditor'
 import { PriceAlertDialog } from '@/components/stock-analysis/PriceAlertDialog'
@@ -56,6 +57,7 @@ const PRESETS: { label: string; months: number }[] = [
 const CHART_TABS = [
   { key: 'daily', label: '日 K', icon: LineChart },
   { key: 'intraday', label: '分时', icon: Clock },
+  { key: 'cyq', label: '筹码', icon: Layers },
 ] as const
 type PreviewView = typeof CHART_TABS[number]['key'] | `extension:${string}`
 interface PriceAlertDraft {
@@ -103,7 +105,7 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
     ...CHART_TABS,
     ...extensionTabs.map(tab => ({ key: `extension:${tab.id}` as const, label: tab.label, icon: null })),
   ]
-  const isChartView = view === 'daily' || view === 'intraday'
+  const isChartView = view === 'daily' || view === 'intraday' || view === 'cyq'
   const selectedTab = isChartView ? undefined : extensionTabs.find(tab => view === `extension:${tab.id}`)
   const TabContent = selectedTab?.component
   const [intradayDays, setIntradayDays] = useState<number | null>(loadIntradayDays)
@@ -582,6 +584,8 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
                   onPriceDoubleClick={openPriceAlert}
                 />
                 </div>
+              ) : view === 'cyq' ? (
+                <ChipDistributionChart symbol={symbol} height={420} />
               ) : selectedTab && TabContent && (
                 <ExtensionBoundary key={`${selectedTab.id}:${symbol}`} extensionId={selectedTab.extensionId}>
                   <Suspense fallback={<div role="status" className="text-xs text-muted">加载中…</div>}>
@@ -591,8 +595,8 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
               )}
             </div>
 
-            {/* 扩展插槽: 对话框底部二开区 (无注册时不渲染) */}
-            {isChartView && (
+            {/* 扩展插槽: 对话框底部二开区 (无注册时不渲染; 筹码视图不提供) */}
+            {(view === 'daily' || view === 'intraday') && (
               <div className="shrink-0">
                 <ExtensionSlot
                   name="stock-preview.footer"

@@ -3287,6 +3287,180 @@ def factor_attribution_endpoint(
     }
 
 
+@router.get("/attribution/account")
+def factor_attribution_account(
+    request: Request,
+    account: str = Query(default="default", description="模拟账户 id"),
+    days: int = Query(default=250, ge=60, le=750, description="回看交易日数"),
+    preset: str | None = Query(default=None, description="权重方案"),
+):
+    """真实模拟账户绩效归因 — Brinson + 风格因子 + 台账真实成本。
+
+    与 /attribution 的区别：组合 = 真实账户持仓（市值权重），而非最新截面 top_k 等权；
+    换手成本 = 台账真实费用（佣金/印花税/滑点），而非 walk-forward 估算。基准仍为全市场等权。
+    """
+    import numpy as np
+    from pathlib import Path
+
+    from app.backtest.factor import FactorBacktestService, FactorBatchConfig
+    from app.strategy import paper
+    from app.strategy.account_analytics import (
+        fills_summary,
+        holding_weights,
+        nav_report,
+        realized_cost_attribution,
+    )
+    from app.strategy.performance_attribution import (
+        brinson_attribution,
+        factor_attribution,
+    )
+
+    engine = _get_engine(request)
+    store = getattr(getattr(engine, "repo", None), "store", None)
+    data_dir = Path(store.data_dir) if store is not None else None
+
+    if data_dir is None or paper.get_account(data_dir, account) is None:
+        return {"account": account, "note": "模拟账户不存在，请先创建或指定正确账户"}
+
+    holdings = holding_weights(data_dir, account)
+    nav = nav_report(data_dir, account)
+    cost = realized_cost_attribution(data_dir, account)
+    fills = fills_summary(data_dir, account)
+
+    if holdings["n_holdings"] == 0:
+        return {
+            "account": account,
+            "note": "账户暂无持仓，无法做 Brinson/风格归因；成本与净值仍可查看",
+            "cost": cost, "fills": fills, "nav": nav,
+        }
+
+    today = cn_today()
+    start = today - timedelta(days=int(days * 2.5) + 60)
+    names = _all_factor_names()
+    config = FactorBatchConfig(
+        factor_names=names, symbols=None, start=start, end=today, asset_type="stock",
+    )
+    panel = FactorBacktestService(engine)._load_factor_panel(config, names, warmup_bars=60)
+    empty = {"account": account, "note": "当前无可用因子数据"}
+    if panel.is_empty() or "close" not in panel.columns:
+        return empty
+    panel = _join_event_series(engine, panel)
+    panel = _join_chip_series(engine, panel)
+    ind_map = _load_industry_map(engine)
+    if not ind_map.is_empty():
+        panel = panel.join(ind_map, on="symbol", how="left")
+
+    panel = panel.sort(["symbol", "date"]).with_columns([
+        (pl.col("close") / pl.col("close").shift(1).over("symbol") - 1.0).alias("ret"),
+        (pl.col("close").shift(-1).over("symbol") / pl.col("close") - 1.0).alias("next_ret"),
+    ])
+
+    # 全市场区间收益 + 行业（基准）
+    period = (
+        panel.group_by("symbol")
+        .agg([
+            pl.col("industry").first().alias("industry"),
+            ((pl.col("ret").fill_null(0.0) + 1.0).product() - 1.0).alias("period_ret"),
+        ])
+        .filter(pl.col("period_ret").is_not_null())
+    )
+    if period.height < 10:
+        return empty
+
+    # 组合 = 真实持仓（市值权重重新归一），与面板取交集
+    wmap = {r["symbol"]: r["weight"] for r in holdings["rows"]}
+    held_symbols = list(wmap)
+    port = period.filter(pl.col("symbol").is_in(held_symbols))
+    if port.height < 2:
+        return {
+            "account": account,
+            "note": "持仓在因子面板中样本不足（<2），无法做 Brinson 归因",
+            "cost": cost, "fills": fills, "nav": nav,
+        }
+
+    port_symbols = port["symbol"].to_list()
+    port_weights = np.array([wmap.get(s, 0.0) for s in port_symbols], dtype=np.float64)
+    port_weights = port_weights / port_weights.sum()
+
+    brinson = brinson_attribution(
+        port_weights,
+        port["period_ret"].to_numpy(),
+        port["industry"].fill_null("其他").to_list(),
+        np.full(period.height, 1.0 / period.height),
+        period["period_ret"].to_numpy(),
+        period["industry"].fill_null("其他").to_list(),
+    )
+
+    # 风格因子归因：市值加权暴露 × 因子多空收益
+    z_cols: list[str] = []
+    factor_labels: list[str] = []
+    for style, factors in STYLE_FACTORS:
+        for f in factors:
+            if f not in panel.columns:
+                continue
+            z = f"_z_{f}"
+            base = (
+                (pl.col(f) - pl.col(f).mean().over("date")) / pl.col(f).std().over("date")
+            ).fill_nan(0.0).fill_null(0.0)
+            if f in REVERSE_FACTORS:
+                base = -base
+            panel = panel.with_columns(base.clip(-3.0, 3.0).alias(z))
+            z_cols.append(z)
+            factor_labels.append(f)
+
+    latest = panel["date"].max()
+    port_cross = (
+        panel.filter(pl.col("date") == latest)
+        .unique(subset=["symbol"], keep="last")
+        .filter(pl.col("symbol").is_in(port_symbols))
+    )
+    exposures: list[float] = []
+    factor_cum: list[float] = []
+    for z in z_cols:
+        zmap = dict(zip(
+            port_cross["symbol"].to_list(),
+            port_cross[z].fill_null(0.0).to_list(),
+            strict=False,
+        ))
+        exp = float(sum(wmap.get(s, 0.0) * zmap.get(s, 0.0) for s in port_symbols))
+        exposures.append(exp)
+        d = panel.select(["date", "next_ret", z]).with_columns([
+            pl.col(z).rank(method="ordinal", descending=True).over("date").alias("_r"),
+            pl.len().over("date").alias("_n"),
+        ])
+        top_ret = (
+            d.filter(pl.col("_r") <= (pl.col("_n") * 0.2).floor())
+            .group_by("date").agg(pl.col("next_ret").mean().alias("t"))
+        )
+        bot_ret = (
+            d.filter(pl.col("_r") > (pl.col("_n") * 0.8).floor())
+            .group_by("date").agg(pl.col("next_ret").mean().alias("b"))
+        )
+        j = top_ret.join(bot_ret, on="date", how="inner")
+        cum = float(((j["t"] - j["b"]).fill_null(0.0) + 1.0).product() - 1.0) if j.height else 0.0
+        factor_cum.append(cum)
+    factor_rep = factor_attribution(
+        np.asarray(exposures, dtype=np.float64),
+        np.asarray(factor_cum, dtype=np.float64),
+        factor_labels,
+    ) if exposures else {}
+
+    return {
+        "account": account,
+        "brinson": brinson,
+        "factor": factor_rep,
+        "cost": cost,
+        "fills": fills,
+        "nav": nav,
+        "holdings": [
+            {"symbol": r["symbol"], "weight": r["weight"], "market_value": r["market_value"]}
+            for r in holdings["rows"]
+        ],
+        "params": {"account": account, "days": days, "preset": preset or DEFAULT_PRESET},
+        "note": "组合=真实账户持仓(市值权重), 基准=全市场等权; 成本=台账真实费用(佣金/印花税/滑点)。",
+    }
+
+
 @router.get("/risk-control")
 def factor_risk_control(
     request: Request,
