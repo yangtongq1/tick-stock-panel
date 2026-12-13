@@ -45,7 +45,9 @@ if (Test-Path $dailyDir) {
              Sort-Object
 }
 if (-not $dates) {
-    Write-Warn2 "本地 kline_daily 为空 — 无种子数据, 建议先跑 quick-start 或手动 git pull"
+    Write-Warn2 "本地 kline_daily 为空 — 无行情数据"
+    Write-Host "  请先跑 start.bat (quick-start.ps1): 数据为空时会自动下载行情快照 (~264MB)。"
+    Write-Host "  若 quick-start 已跑过但仍为空, 说明快照下载失败, 重跑 start.bat 即可 (幂等)。"
     exit 1
 }
 $latest = $dates[-1]

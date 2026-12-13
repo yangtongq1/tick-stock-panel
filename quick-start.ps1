@@ -103,6 +103,82 @@ if ($Rebuild -or -not (Test-Path "frontend\dist\index.html")) {
 }
 
 # ============================================================================
+# 数据快照: data 为空时自动下载核心行情 (分片), 实现 clone 即得
+# 主源=腾讯云服务器(国内直连快), 兜底=GitHub Release(海外/服务器不可用时)。
+# 与 quick-start.sh 同逻辑: 行情数据 2026-12-10 起不再随 git 分发, 由快照分发。
+# ============================================================================
+Write-Host "== 数据快照 ==" -ForegroundColor Cyan
+$snapName = "data-snapshot.tar.gz"
+$snapBase = "http://111.231.6.13/tsp-snapshot"
+$snapFallback = "https://github.com/yangtongq1/tick-stock-panel/releases/download/data-snapshot"
+$snapFile = Join-Path $Root $snapName
+$klineDir = Join-Path $Root "data\kline_daily"
+$hasData = (Test-Path $klineDir) -and (@(Get-ChildItem $klineDir -Directory -ErrorAction SilentlyContinue).Count -gt 0)
+
+if ($hasData) {
+    Write-Host "行情数据已存在, 跳过下载"
+} else {
+    # 关闭 IWR 进度条, 避免 64MB 分片下载时控制台刷屏
+    $ProgressPreference = "SilentlyContinue"
+    Write-Host "行情数据为空 → 下载核心行情快照 (优先服务器, 失败走 GitHub Release)"
+    Write-Host "  (~264MB, 首次约 2-15 分钟, 视网络)"
+
+    # 依次下载 part00, part01, ... 直到遇到不存在的分片(404)为止
+    function Download-Parts($Base) {
+        $parts = @()
+        $i = 0
+        while ($true) {
+            $partName = ("{0}.part{1:D2}" -f $snapName, $i)
+            $partFile = Join-Path $Root $partName
+            $url = "$Base/$partName"
+            $ok = $false
+            Write-Host "  下载 $partName ..." -NoNewline
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $partFile -UseBasicParsing -TimeoutSec 600
+                $ok = $true
+            } catch {
+                if (Test-Path $partFile) { Remove-Item $partFile -Force -ErrorAction SilentlyContinue }
+            }
+            if ($ok) { Write-Host " 完成"; $parts += $partFile; $i++ } else { Write-Host " 不存在/失败, 停止"; break }
+        }
+        return $parts
+    }
+
+    $parts = Download-Parts $snapBase
+    if (@($parts).Count -eq 0) {
+        Write-Host "  服务器源不可用, 尝试 GitHub Release 兜底..." -ForegroundColor Yellow
+        $parts = Download-Parts $snapFallback
+    }
+
+    if (@($parts).Count -gt 0) {
+        Write-Host ("  已下载 {0} 片, 合并中..." -f @($parts).Count)
+        $outStream = [System.IO.File]::Create($snapFile)
+        try {
+            foreach ($p in $parts) {
+                $inStream = [System.IO.File]::OpenRead($p)
+                try { $inStream.CopyTo($outStream) } finally { $inStream.Close() }
+            }
+        } finally {
+            $outStream.Close()
+        }
+        foreach ($p in $parts) { Remove-Item $p -Force -ErrorAction SilentlyContinue }
+
+        Write-Host "  解压到 data/ ..."
+        if (-not (Test-Path (Join-Path $Root "data"))) { New-Item -ItemType Directory -Force -Path (Join-Path $Root "data") | Out-Null }
+        try {
+            Invoke-Native tar @('-xzf', $snapFile, '-C', (Join-Path $Root 'data'))
+            Write-Host "  数据快照解压完成"
+        } catch {
+            Write-Host "  tar 解压失败: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "  请手动把 data-snapshot.tar.gz 解压到 data/ 目录" -ForegroundColor Yellow
+        }
+        if (Test-Path $snapFile) { Remove-Item $snapFile -Force -ErrorAction SilentlyContinue }
+    } else {
+        Write-Host "警告: 数据快照下载失败, 后端将启动但行情需自行拉取 (见 QUICKSTART.md)" -ForegroundColor Yellow
+    }
+}
+
+# ============================================================================
 # 5/6 拉起服务: aksource 3021 + 后端 3018
 # ============================================================================
 Write-Host "== 5/6 启动服务 ==" -ForegroundColor Cyan
@@ -188,7 +264,7 @@ Write-Host " 系统已就绪 → http://localhost:3018"
 Write-Host " 页面+API 同一地址; 局域网用本机 IP:3018"
 Write-Host ""
 Write-Host " 已自动包含:"
-Write-Host "   行情数据 (随仓库自带全量历史, 每日自动增量)"
+Write-Host "   行情数据 (首启自动下载全量历史快照, 每日自动增量)"
 Write-Host "   连板梯队/涨停池/资金流 (启动自动播种, 盘中定时拉取)"
 Write-Host "   概念/行业板块 (东财聚合, 每日自动更新)"
 Write-Host "   模拟盘持仓 (随仓库分发, 直接可看)"
