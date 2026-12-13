@@ -43,29 +43,67 @@ def list_factors(request: Request, asset_type: str | None = Query(default=None, 
         }
         status_by_id = {fid: str(d.get("status", "draft")) for fid, d in disk.items()}
         archived_by_id = {fid: d.get("archived") is True for fid, d in disk.items()}
-    return {
-        "factors": [
-            {
-                "id": spec.id,
-                "label": spec.label,
-                "group": spec.group,
-                "kind": spec.kind,
-                "version": spec.version,
-                "formula": spec.formula_text,
-                "direction": spec.direction,
-                "unit": spec.unit,
-                "warmup_bars": factor_warmup_bars([spec.id]),
-                "pit": spec.pit,
-                "asset_types": sorted(spec.asset_types),
-                "stability": spec.stability,
-                "status": status_by_id.get(spec.id),
-                "archived": archived_by_id.get(spec.id, False),
-                "scale_free": spec.scale_free,
-                "dependencies": sorted(factor_dependencies([spec.id])) if spec.inputs else [],
-            }
-            for spec in specs
-        ]
-    }
+    items = [
+        {
+            "id": spec.id,
+            "label": spec.label,
+            "group": spec.group,
+            "kind": spec.kind,
+            "version": spec.version,
+            "formula": spec.formula_text,
+            "direction": spec.direction,
+            "unit": spec.unit,
+            "warmup_bars": factor_warmup_bars([spec.id]),
+            "pit": spec.pit,
+            "asset_types": sorted(spec.asset_types),
+            "stability": spec.stability,
+            "status": status_by_id.get(spec.id),
+            "archived": archived_by_id.get(spec.id, False),
+            "scale_free": spec.scale_free,
+            "dependencies": sorted(factor_dependencies([spec.id])) if spec.inputs else [],
+        }
+        for spec in specs
+    ]
+    # Alpha101 因子库 (WorldQuant 101 Formulaic Alphas) 挂到因子库目录:
+    # 求值走 strategy.alpha101 独立节点树物化器, 不走 registry DSL, 这里只下发
+    # 目录元数据供因子库浏览/检索 (kind=alpha101 打 α101 标签)。
+    if asset_type in (None, "stock"):
+        items.extend(_alpha101_items())
+    return {"factors": items}
+
+
+def _alpha101_items() -> list[dict]:
+    """Alpha101 因子目录元数据 (101 项), 与 registry 因子同构但 kind=alpha101。
+
+    direction 统一 none (截面 rank 方向需逐因子 IC 检验确定, 不预设);
+    stability=experimental (离线 IC 验证脚本已筛出 9 个 |IC_IR|>=0.2 稳健因子,
+    但未固化进注册表, 保守标注)。warmup_bars 取 250 保守上界 (#19/39/48 的
+    sum(returns,250) 窗口), 保证预热足够。
+    """
+    from app.strategy.alpha101 import alpha101_metadata
+
+    items: list[dict] = []
+    for meta in alpha101_metadata():
+        items.append({
+            "id": meta["name"],
+            "label": meta["name"].replace("alpha101", "α101", 1),
+            "group": "Alpha101",
+            "kind": "alpha101",
+            "version": 1,
+            "formula": meta["formula"],
+            "direction": "none",
+            "unit": "",
+            "warmup_bars": 250,
+            "pit": False,
+            "asset_types": ["stock"],
+            "stability": "experimental",
+            "status": None,
+            "archived": False,
+            "scale_free": True,
+            "dependencies": [],
+            "needs_industry": bool(meta.get("needs_industry", False)),
+        })
+    return items
 
 
 class FormulaValidateRequest(BaseModel):

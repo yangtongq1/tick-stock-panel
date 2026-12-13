@@ -1833,7 +1833,7 @@ export interface FactorColumn {
 }
 
 // ===== Factor Library (注册表, P1) =====
-export type FactorKind = 'base' | 'virtual' | 'composite' | 'custom'
+export type FactorKind = 'base' | 'virtual' | 'composite' | 'custom' | 'alpha101'
 export type FactorStability = 'stable' | 'experimental' | 'deprecated'
 
 export interface FactorLibraryItem {
@@ -1855,6 +1855,8 @@ export interface FactorLibraryItem {
   archived: boolean
   scale_free: boolean
   dependencies: string[]
+  /** Alpha101 因子 (kind=alpha101): 是否需行业中性化 (面板含 industry 列才可计算) */
+  needs_industry?: boolean
 }
 
 export interface FactorDslError {

@@ -15,6 +15,7 @@ const KIND_META: Record<FactorLibraryItem['kind'], { label: string; cls: string 
   virtual: { label: '虚拟', cls: 'bg-accent/10 text-accent' },
   composite: { label: '复合', cls: 'bg-bull/10 text-bull' },
   custom: { label: '自定义', cls: 'bg-amber-400/10 text-amber-500' },
+  alpha101: { label: 'α101', cls: 'bg-fuchsia-500/15 text-fuchsia-400' },
 }
 
 /** 生命周期状态 (仅自定义/复合因子有): 表格状态列、筛选与详情弹窗共用。 */
@@ -109,6 +110,7 @@ export function FactorLibrary({ onInspect, onEdit }: { onInspect: (factorId: str
           <option value="virtual">虚拟</option>
           <option value="composite">复合</option>
           <option value="custom">自定义</option>
+          <option value="alpha101">α101</option>
         </select>
         <select value={group} onChange={event => setGroup(event.target.value)} className={`${INPUT_CLS} w-28`} aria-label="因子分组">
           <option value="all">全部分组</option>
@@ -254,14 +256,23 @@ function FactorCard({
               {item.archived ? <><ArchiveRestore className="h-3 w-3" />恢复</> : <><Archive className="h-3 w-3" />归档</>}
             </button>
           )}
-          <button
-            type="button"
-            onClick={event => { event.stopPropagation(); onInspect(item.id) }}
-            className="inline-flex items-center gap-0.5 rounded-btn px-2 py-1 text-[10px] text-accent transition-colors hover:bg-accent/10"
-            title="去检验该因子（切到发现页并只选它）"
-          >
-            去检验 <ArrowRight className="h-3 w-3" />
-          </button>
+          {item.kind === 'alpha101' ? (
+            <span
+              className="inline-flex items-center gap-0.5 rounded-btn px-2 py-1 text-[10px] text-fuchsia-400/80"
+              title="α101 因子由独立节点树引擎计算（不走因子 DSL），暂不支持单因子检验"
+            >
+              独立引擎
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={event => { event.stopPropagation(); onInspect(item.id) }}
+              className="inline-flex items-center gap-0.5 rounded-btn px-2 py-1 text-[10px] text-accent transition-colors hover:bg-accent/10"
+              title="去检验该因子（切到发现页并只选它）"
+            >
+              去检验 <ArrowRight className="h-3 w-3" />
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -349,6 +360,9 @@ function FactorDetailModal({
     ['适用资产', item.asset_types.join(' / ')],
     ['跨标的可比', item.scale_free ? '是（可直接截面排序）' : '否（原值受价格尺度影响）'],
     ['依赖列', item.dependencies.length > 0 ? item.dependencies.join(', ') : '已物化列'],
+    ...(item.kind === 'alpha101'
+      ? [['行业中性化', item.needs_industry ? '是（面板需含 industry 列，否则跳过计算）' : '否'] as [string, string]]
+      : []),
   ]
   return (
     <Modal
@@ -458,8 +472,9 @@ function FactorDetailModal({
         <button
           type="button"
           onClick={() => setGenerateOpen(true)}
-          className="inline-flex items-center gap-1 rounded-btn border border-accent/40 px-2.5 py-1.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/10"
-          title="按该因子生成单因子排名策略, 保存到自定义策略后可直接回测"
+          disabled={item.kind === 'alpha101'}
+          className="inline-flex items-center gap-1 rounded-btn border border-accent/40 px-2.5 py-1.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+          title={item.kind === 'alpha101' ? 'α101 因子由独立引擎计算，暂不支持生成策略' : '按该因子生成单因子排名策略, 保存到自定义策略后可直接回测'}
         >
           <Sparkles className="h-3 w-3" />
           生成策略
@@ -509,7 +524,9 @@ function FactorDetailModal({
         <button
           type="button"
           onClick={() => { onClose(); onInspect(item.id) }}
-          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-btn bg-accent px-2.5 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-accent/90"
+          disabled={item.kind === 'alpha101'}
+          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-btn bg-accent px-2.5 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-accent"
+          title={item.kind === 'alpha101' ? 'α101 因子由独立引擎计算，暂不支持单因子检验' : '到发现页对该因子跑批量检验'}
         >
           检验此因子 <ArrowRight className="h-3 w-3" />
         </button>

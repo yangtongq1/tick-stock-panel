@@ -409,3 +409,24 @@ def test_raw_price_is_available_in_trial_and_save(tmp_path, cleanup_registry):
     cleanup_registry.add("uf_raw_price")
     saved = client.post("/api/factors/custom", json={"id": "uf_raw_price", "label": "raw", "formula": "raw_close"})
     assert saved.status_code == 200
+
+
+def test_list_factors_includes_alpha101_catalog() -> None:
+    """因子库目录应包含 101 个 Alpha101 因子 (kind=alpha101, 带 α101 标签)。
+
+    求值走 strategy.alpha101 独立引擎, 目录仅作浏览/检索; ETF 过滤时不出现。
+    """
+    client = _client()
+    items = client.get("/api/factors").json()["factors"]
+    alpha101 = [f for f in items if f["kind"] == "alpha101"]
+    assert len(alpha101) == 101
+    assert alpha101[0]["id"] == "alpha101_001"
+    assert alpha101[0]["label"] == "α101_001"
+    assert alpha101[0]["group"] == "Alpha101"
+    assert alpha101[0]["formula"].startswith("(rank(")
+    assert all(f["direction"] == "none" for f in alpha101)
+    # 行业中性化因子 19 个, needs_industry 标记到位
+    assert sum(1 for f in alpha101 if f["needs_industry"]) == 19
+    # ETF 资产过滤下不出现 (α101 仅股票)
+    etf_items = client.get("/api/factors?asset_type=etf").json()["factors"]
+    assert not any(f["kind"] == "alpha101" for f in etf_items)
