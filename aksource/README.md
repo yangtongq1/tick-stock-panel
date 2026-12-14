@@ -27,7 +27,7 @@ cd aksource
 或直接用项目根的启动脚本（自动带起 aksource + 前后端）：
 
 - 交互开发：`./dev.ps1` / `./quick-start.ps1`（Windows）、`./quick-start.sh`（Linux/macOS）
-- 后台常驻：`./start-tsp.ps1`（Windows）
+- 后台常驻：`tsp start` / `tsp source`（统一入口 `tsp.ps1`，仅起数据源用 `tsp source`）
 
 ## 设计要点
 

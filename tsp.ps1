@@ -11,6 +11,7 @@
 #   (无参数)   状态总览 + 帮助
 #   start      一键启动 (装依赖/下数据快照/起双服务/自检/开浏览器)
 #   stop       停止全部服务 (后端/数据源/dev 前端)
+#   clean      深度清理 (停止 + 移除计划任务 + 删 venv)
 #   restart    停止后重新一键启动
 #   status     端口 / 进程 / 数据新鲜度 / 管道调度
 #   backend    只启动后端 3018 (自愈装依赖)
@@ -93,6 +94,20 @@ function Stop-Services {
         if ($pid2) { Write-Warn "端口 $port 仍占用 (pid $pid2), 强杀"; Stop-Process -Id $pid2 -Force -ErrorAction SilentlyContinue }
     }
     Write-Ok '服务已停止。数据 data\ 未动。'
+}
+
+# ---------------------------------------------------------------------
+# clean — 深度清理: 停止服务 + 移除 TSP-* 计划任务 + 删除 backend\.venv
+# ---------------------------------------------------------------------
+function Invoke-Clean {
+    Write-Warn '深度清理将移除 TSP-* 计划任务并删除 backend\.venv (数据 data\ 不动)。'
+    Stop-Services
+    $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'TSP-*' }
+    if ($tasks) { $tasks | Unregister-ScheduledTask -Confirm:$false; Write-Ok "已移除 $($tasks.Count) 个 TSP-* 计划任务" }
+    else { Write-Ok '无 TSP-* 计划任务' }
+    $venv = Join-Path $Root 'backend\.venv'
+    if (Test-Path $venv) { Remove-Item -Recurse -Force $venv; Write-Ok 'backend\.venv 已删除 (下次 tsp start 自动重建)' }
+    Write-Ok '深度清理完成。数据 data\ 未动。'
 }
 
 # ---------------------------------------------------------------------
@@ -267,6 +282,7 @@ function Show-Help {
     $lines = @(
         'start      一键启动 (装依赖/下快照/起双服务/自检/开浏览器)',
         'stop       停止全部服务',
+        'clean      深度清理 (停止+移除计划任务+删 venv)',
         'restart    停止后重新一键启动',
         'status     端口/进程/数据新鲜度/管道调度',
         'backend    只启动后端 3018',
@@ -292,6 +308,7 @@ function Show-Help {
 switch -Regex ($Command) {
     '^start$'      { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'quick-start.ps1') @Rest; exit $LASTEXITCODE }
     '^stop$'       { Stop-Services }
+    '^clean$'      { Invoke-Clean }
     '^restart$'    { Stop-Services; & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'quick-start.ps1') @Rest; exit $LASTEXITCODE }
     '^status$'     { Show-Status }
     '^backend$'    { Invoke-Script (Join-Path $Scripts 'start-backend.ps1') }

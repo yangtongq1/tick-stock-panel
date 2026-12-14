@@ -2,7 +2,7 @@
 
 > `git clone` 后**一条命令**，浏览器打开 <http://localhost:3018> 即是完整系统。
 > **零前置依赖**（免 Python 安装、免 Docker、免数据库、免 API Key、无需 Node——前端构建产物随仓库分发）：
-> Windows 双击 `start.bat` 即可，uv 与 Python 3.12 由脚本自动安装/下载。
+> Windows 双击 `tsp.bat`（或 `.\tsp.ps1 start`）即可，uv 与 Python 3.12 由脚本自动安装/下载。
 
 ## clone 即得完整行情 + 前端 + 扩展数据
 
@@ -26,7 +26,7 @@ cd tick-stock-panel
 ./quick-start.sh          # Windows PowerShell: .\quick-start.ps1
 ```
 
-Windows 直接**双击 `start.bat`** 即可（等价于 `.\quick-start.ps1`，同样支持 `-Rebuild` 参数）。
+Windows 直接**双击 `tsp.bat`** 或运行 `.\tsp.ps1 start` 即可（等价于 `.\quick-start.ps1`，同样支持 `-Rebuild` 参数）。
 
 脚本幂等，自动完成七步（已装/已建自动跳过，日常启动秒过）：
 
@@ -41,8 +41,8 @@ Windows 直接**双击 `start.bat`** 即可（等价于 `.\quick-start.ps1`，�
 
 后端启动时自动播种扩展表（涨停/炸板/跌停池、个股/板块资金流、概念、行业）并盘中定时拉取——连板梯队、概念行业在新机器上全自动同步。
 
-**停止 / 清理（Windows）**：双击 `stop.bat` 停止全部 TSP 服务（后端 3018 / 数据源 3021 / dev 前端 3011）；
-`stop.bat clean` 进一步移除计划任务 `TSP-*` 并删除 `backend\.venv`（下次 start.bat 自动重建）。
+**停止 / 清理（Windows）**：`tsp stop` 停止全部 TSP 服务（后端 3018 / 数据源 3021 / dev 前端 3011）；
+`tsp clean` 进一步移除计划任务 `TSP-*` 并删除 `backend\.venv`（下次 `tsp start` 自动重建）。
 按命令行特征匹配进程，不影响机器上其他 Python 程序；`data/` 行情数据永不触碰。
 Linux/macOS：`./stop.sh`（按命令行特征 + 端口匹配，不影响机器上其他 Python 程序）。
 
