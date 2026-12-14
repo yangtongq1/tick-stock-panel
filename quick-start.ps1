@@ -1,11 +1,11 @@
 ﻿# tick-stock-panel 一键启动脚本 (Windows PowerShell)
-# 目标: git clone 后双击 start.bat → 自动装齐依赖 → 拉起全部服务 → 打开浏览器
+# 目标: git clone 后运行 tsp start → 自动装齐依赖 → 拉起全部服务 → 打开浏览器
 #
 # 服务拓扑 (全部本机, 互不依赖外网账号):
 #   3021 aksource  免费数据源 (腾讯/新浪/东财聚合: 实时/分钟/板块/财务/涨停池)
 #   3018 后端      页面+API 同一地址 (直接伺服 frontend/dist 构建产物, 无需 Node)
 #
-# 自动化范围 (目标: 新机器 clone → 双击 start.bat → 全自动, 零手动步骤):
+# 自动化范围 (目标: 新机器 clone → 运行 tsp start → 全自动, 零手动步骤):
 #   - uv:           缺失时自动 winget 安装
 #   - Python 3.12:  uv 自动下载托管解释器 (系统无需装过 Python)
 #   - 后端依赖:     uv sync (按 uv.lock 锁定版本, 可离线复现)
@@ -55,7 +55,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
       "Invoke-WebRequest -Uri https://astral.sh/uv/install.ps1 -UseBasicParsing | Invoke-Expression")
   }
   $env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"
-  if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { throw "uv 安装后不可用, 请新开终端重跑 start.bat" }
+  if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { throw "uv 安装后不可用, 请新开终端重跑 tsp start" }
 }
 Write-Host "uv 就绪"
 
@@ -194,7 +194,7 @@ $logDir = "$Root\data\logs"
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }
 
 # 启动方式统一用 cmd /c start 派生分离进程:
-#   - 不随终端/脚本退出而终止 (关掉 start.bat 窗口服务照常运行)
+#   - 不随终端/脚本退出而终止 (关掉 tsp 窗口服务照常运行)
 #   - 避开 Start-Process 在大小写重复 proxy 环境变量下
 #     (HTTPS_PROXY+https_proxy 并存, 装代理的 Windows 常见)
 #     抛 "已添加项" 字典键冲突 → 后端静默不启动的坑
@@ -253,7 +253,7 @@ Write-Host ""
 if (-not $ready) {
   Write-Warning "后端 120s 未就绪"
   Write-Host " 排查: data\logs\backend.log (启动日志)"
-  Write-Host " 重试: 关掉本窗口再双击 start.bat (脚本幂等)"
+  Write-Host " 重试: 关掉本窗口再运行 tsp start (脚本幂等)"
   exit 1
 }
 
@@ -289,7 +289,7 @@ Write-Host "   模拟盘持仓 (随仓库分发, 直接可看)"
 Write-Host ""
 Write-Host " 数据源 http://localhost:3021 (免费, 无需账号)"
 Write-Host " 日志: data\logs\ (backend / aksource)"
-Write-Host " 停止: 双击 stop.bat"
+Write-Host " 停止: tsp stop"
 Write-Host "======================================" -ForegroundColor Green
 
 # 打开浏览器

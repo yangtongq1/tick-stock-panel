@@ -1,5 +1,5 @@
 ﻿# =====================================================================
-# TSP 守护计划任务一键注册 (setup-keeper.bat 的实现)
+# TSP 守护计划任务一键注册 (tsp guard 的实现)
 #
 # 注册四个计划任务 (幂等, 重复运行 = 覆盖更新):
 #   TSP-aksource-keeper: 每 5 分钟检查拉起 aksource (3021)
@@ -13,7 +13,7 @@
 # 2026-12-02 升级: aksource/backend 守护从「每天 1~2 个检查点」改为
 # 「每 5 分钟自愈」——此前服务盘中挂掉后要等到次日开盘前才被拉起,
 # 造成财报/除权因子/行情补录整段停摆。5 分钟自愈把停摆窗口压到 5 分钟。
-# 注: stop.bat / stop-clean.bat 会自动清理本脚本注册的 TSP-* 任务。
+# 注: tsp stop / tsp clean 会自动清理本脚本注册的 TSP-* 任务。
 # =====================================================================
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -23,7 +23,7 @@ Write-Host "[setup-keeper] 仓库根: $Root" -ForegroundColor Cyan
 
 if (-not (Test-Path $py)) {
   Write-Host "[setup-keeper] backend venv 不存在 ($py)" -ForegroundColor Red
-  Write-Host "  先双击 start.bat (自动装依赖) 再运行本脚本"
+  Write-Host "  先运行 tsp start (自动装依赖) 再运行本脚本"
   exit 1
 }
 

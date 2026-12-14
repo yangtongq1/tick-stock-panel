@@ -1,5 +1,5 @@
 ﻿# =====================================================================
-# 新机器数据补齐一键脚本 (fix-data.bat 的实现)
+# 新机器数据补齐一键脚本 (tsp data 的实现)
 #
 # 场景: 新电脑 git clone 后, data/ 只有仓库种子快照 (上次管道成功提交
 # 的数据)。中间缺的日期服务不会自动补——这个脚本一键拉齐。
@@ -10,8 +10,8 @@
 #      (复用盘后管道全流程: 日K + 除权因子 + enriched + 视图刷新 + 自动发布)
 #   3. 轮询 job 进度直到 succeeded / failed, 实时打印
 #
-# 前置: 后端 3018 已在运行 (quick-start.ps1 / start.bat 已跑过)
-# 用法: 双击 fix-data.bat, 或 powershell -File scripts/fix-data.ps1
+# 前置: 后端 3018 已在运行 (tsp start 已跑过)
+# 用法: tsp data, 或 powershell -File scripts/fix-data.ps1
 # =====================================================================
 $ErrorActionPreference = "Stop"
 $Base = "http://127.0.0.1:3018"
@@ -31,7 +31,7 @@ try {
     $caps = Invoke-RestMethod -Uri "$Base/api/capabilities" -TimeoutSec 5
 } catch {
     Write-Warn2 "后端未响应: $($_.Exception.Message)"
-    Write-Host "  请先双击 start.bat (或运行 quick-start.ps1) 等服务起来后再跑本脚本。"
+    Write-Host "  请先运行 tsp start 等服务起来后再跑本脚本。"
     exit 1
 }
 Write-Ok "后端在线"
@@ -46,8 +46,8 @@ if (Test-Path $dailyDir) {
 }
 if (-not $dates) {
     Write-Warn2 "本地 kline_daily 为空 — 无行情数据"
-    Write-Host "  请先跑 start.bat (quick-start.ps1): 数据为空时会自动下载行情快照 (~264MB)。"
-    Write-Host "  若 quick-start 已跑过但仍为空, 说明快照下载失败, 重跑 start.bat 即可 (幂等)。"
+    Write-Host "  请先跑 tsp start: 数据为空时会自动下载行情快照 (~264MB)。"
+    Write-Host "  若 tsp start 已跑过但仍为空, 说明快照下载失败, 重跑 tsp start 即可 (幂等)。"
     exit 1
 }
 $latest = $dates[-1]
