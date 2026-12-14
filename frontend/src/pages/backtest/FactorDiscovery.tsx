@@ -948,6 +948,12 @@ function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
     () => (catalog.data?.factors ?? []).filter(item => item.kind === 'alpha101'),
     [catalog.data],
   )
+  // name -> 中文简介 (结果表按 name 回查; IC 接口只回 formula, 简介取自已加载的因子目录)
+  const descByName = useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const item of alphaFactors) map[item.id] = item.description ?? ''
+    return map
+  }, [alphaFactors])
   const [selected, setSelected] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [days, setDays] = useState(250)
@@ -979,7 +985,7 @@ function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
   const deferredQuery = useDeferredValue(query)
   const visible = useMemo(() => {
     const keyword = deferredQuery.trim().toLowerCase()
-    return alphaFactors.filter(item => !keyword || `${item.id} ${item.label} ${item.formula}`.toLowerCase().includes(keyword))
+    return alphaFactors.filter(item => !keyword || `${item.id} ${item.label} ${item.description ?? ''} ${item.formula}`.toLowerCase().includes(keyword))
   }, [alphaFactors, deferredQuery])
 
   const allSelected = alphaFactors.length > 0 && alphaFactors.every(item => selected.includes(item.id))
@@ -1035,13 +1041,20 @@ function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
             return (
               <label
                 key={item.id}
-                className={`flex cursor-pointer items-center gap-2 rounded-btn px-1.5 py-1 text-xs transition-colors ${checked ? 'bg-accent/[0.08] text-foreground' : 'text-secondary hover:bg-elevated/50 hover:text-foreground'}`}
+                className={`flex cursor-pointer items-start gap-2 rounded-btn px-1.5 py-1 text-xs transition-colors ${checked ? 'bg-accent/[0.08] text-foreground' : 'text-secondary hover:bg-elevated/50 hover:text-foreground'}`}
               >
-                <input type="checkbox" checked={checked} onChange={() => toggle(item.id)} className="h-3.5 w-3.5 shrink-0 accent-accent" />
-                <span className="min-w-0 truncate font-mono" title={`${item.label} · ${item.formula}`}>{item.label}</span>
-                {item.needs_industry && (
-                  <span className="ml-auto shrink-0 text-[9px] text-amber-500" title="行业中性化因子 (面板需含行业归属)">行业</span>
-                )}
+                <input type="checkbox" checked={checked} onChange={() => toggle(item.id)} className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent" />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate font-mono">{item.label}</span>
+                    {item.needs_industry && (
+                      <span className="shrink-0 text-[9px] text-amber-500" title="行业中性化因子 (面板需含行业归属)">行业</span>
+                    )}
+                  </span>
+                  {item.description && (
+                    <span className="mt-0.5 block truncate text-[10px] leading-snug text-muted" title={item.description}>{item.description}</span>
+                  )}
+                </span>
               </label>
             )
           })}
@@ -1117,7 +1130,9 @@ function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
                             )}
                             {item.needs_industry && <span className="ml-1 text-[9px] text-amber-500" title="行业中性化因子">行业</span>}
                           </div>
-                          <div className="mt-0.5 max-w-md truncate font-mono text-[10px] text-muted" title={item.formula}>{item.formula}</div>
+                          <div className="mt-0.5 max-w-md truncate text-[11px] leading-snug text-secondary" title={descByName[item.name] ? `${descByName[item.name]} · ${item.formula}` : item.formula}>
+                            {descByName[item.name] || item.formula}
+                          </div>
                         </td>
                         <td className="px-3 py-3 text-right font-mono"><span className={priceColorClass(item.ic_mean)}>{item.ic_mean == null ? '—' : fmtPct(item.ic_mean)}</span></td>
                         <td className="px-3 py-3 text-right font-mono text-secondary">{item.ic_std == null ? '—' : item.ic_std.toFixed(4)}</td>
