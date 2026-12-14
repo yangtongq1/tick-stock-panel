@@ -53,23 +53,19 @@ if (-not $dates) {
 $latest = $dates[-1]
 Write-Ok "本地日K范围: $($dates[0]) ~ $latest (共 $($dates.Count) 个分区)"
 
-# --- 3. 扫描缺口: 从最早分区到今天, 找缺失工作日 (排除周末; 节假日由管道自然跳过) ---
+# --- 3. 判断是否需要补数: 只做「拉齐到最新」 ---
+# 从本地最新日期+1 拉到今天。不扫全历史工作日缺口: 否则会把元旦/春节等
+# 法定休市日误判为缺失工作日, 把 startDate 推到很早触发全量日K重拉。
+# 历史中间缺口由后端 data_integrity 自检 (每日盘后管道) 精准修复。
 $today = [datetime]::Today
-$missing = @()
-$d = [datetime]::ParseExact($dates[0], "yyyy-MM-dd", $null)
-while ($d -le $today) {
-    if ($d.DayOfWeek -ne [DayOfWeek]::Saturday -and $d.DayOfWeek -ne [DayOfWeek]::Sunday) {
-        $ds = $d.ToString("yyyy-MM-dd")
-        if ($ds -notin $dates) { $missing += $ds }
-    }
-    $d = $d.AddDays(1)
-}
-if (-not $missing) {
-    Write-Ok "数据无缺口 (最新 $latest), 无需补数"
+$latestDate = [datetime]::ParseExact($latest, "yyyy-MM-dd", $null)
+$nextDay = $latestDate.AddDays(1)
+if ($nextDay -gt $today) {
+    Write-Ok "数据已是最新 ($latest), 无需补数"
     exit 0
 }
-$startDate = $missing[0]
-Write-Step "发现 $($missing.Count) 个缺失工作日, 从最早缺口 $startDate 补到今天"
+$startDate = $nextDay.ToString("yyyy-MM-dd")
+Write-Step "本地最新 $latest, 从 $startDate 补到今天 (休市日由管道自然跳过)"
 
 # --- 4. 触发 repair_daily job ---
 Write-Step "触发补数任务 (POST /api/kline/repair_daily) ..."
