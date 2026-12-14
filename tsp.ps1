@@ -19,7 +19,8 @@
 #   data       检查 + 补日K缺口 (复用 scripts/fix-data.ps1)
 #   index      触发盘后管道重建 enriched 指标 (轮询到完成)
 #   guard      注册/更新进程守护计划任务 (复用 scripts/setup-keeper.ps1)
-#   daily      每日清算编排: 补数据 → 管道 → git 同步 → 财务补录
+#   daily      每日清算编排: 补数据 → 管道 → git 同步 → 财务补录 → 快照上传
+#   snapshot   打包数据快照并上传腾讯云 (nginx 分发, clone 即得)
 #   sync       数据 commit+push 到 GitHub (复用 scripts/git-sync.ps1)
 #   financial  财务缺口检测+补录 (复用 scripts/fix_financial.py)
 #   logs       看日志 (logs [backend|source|git|guard])
@@ -71,6 +72,26 @@ function Invoke-Py($PyFile, $Args = @()) {
     if (-not (Test-Path $Py)) { Write-Err "backend venv 缺失: $Py (先跑 tsp start)"; exit 1 }
     & $Py $PyFile @Args
     if ($LASTEXITCODE -ne 0) { Write-Err "脚本失败 (exit $LASTEXITCODE): $PyFile"; exit $LASTEXITCODE }
+}
+
+# 探测 Git Bash (执行 .sh 脚本用)
+function Get-Bash {
+    $c = Get-Command bash -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    foreach ($p in @('C:\Program Files\Git\bin\bash.exe', 'C:\Program Files\Git\usr\bin\bash.exe')) {
+        if (Test-Path $p) { return $p }
+    }
+    return $null
+}
+
+# 运行底层 .sh (需 Git Bash; 输出直通, 失败即中止)
+function Invoke-Bash($Script, $Args = @()) {
+    $bash = Get-Bash
+    if (-not $bash) { Write-Err '未找到 bash (需 Git for Windows), 无法执行 .sh'; exit 1 }
+    $full = Join-Path $Scripts $Script
+    if (-not (Test-Path $full)) { Write-Err "缺少脚本: $full"; exit 1 }
+    & $bash $full @Args
+    if ($LASTEXITCODE -ne 0) { Write-Err "脚本失败 (exit $LASTEXITCODE): $Script"; exit $LASTEXITCODE }
 }
 
 # ---------------------------------------------------------------------
@@ -176,6 +197,17 @@ function Invoke-Index {
 }
 
 # ---------------------------------------------------------------------
+# snapshot — 打包数据快照并上传腾讯云 (nginx 分发, clone 即得)
+# ---------------------------------------------------------------------
+function Invoke-Snapshot {
+    Write-Hdr '打包数据快照 (data-snapshot.tar.gz)'
+    Invoke-Bash 'pack-data-snapshot.sh'
+    Write-Hdr '上传快照到腾讯云 (nginx 静态分发)'
+    Invoke-Bash 'upload-data-snapshot.sh'
+    Write-Ok '快照已打包并上传到 http://111.231.6.13/tsp-snapshot/ 。'
+}
+
+# ---------------------------------------------------------------------
 # daily — 每日清算编排
 # ---------------------------------------------------------------------
 function Invoke-Daily {
@@ -194,6 +226,9 @@ function Invoke-Daily {
 
     Write-Hdr '每日清算 ⑤ 财务缺口补录'
     Invoke-Py (Join-Path $Scripts 'fix_financial.py') @('run')
+
+    Write-Hdr '每日清算 ⑥ 打包并上传数据快照'
+    Invoke-Snapshot
 
     Write-Ok '每日清算完成。'
 }
@@ -290,7 +325,8 @@ function Show-Help {
         'data       检查 + 补日K缺口',
         'index      触发盘后管道重建 enriched 指标',
         'guard      注册/更新进程守护计划任务',
-        'daily      每日清算编排 (补数据→管道→同步→财务)',
+        'daily      每日清算编排 (补数据→管道→同步→财务→快照)',
+        'snapshot   打包数据快照并上传腾讯云',
         'sync       数据 commit+push 到 GitHub',
         'financial  财务缺口检测+补录',
         'logs       看日志 (logs [backend|source|git|guard])',
@@ -317,6 +353,7 @@ switch -Regex ($Command) {
     '^index$'      { Invoke-Index }
     '^guard$'      { Invoke-Script (Join-Path $Scripts 'setup-keeper.ps1') }
     '^daily$'      { Invoke-Daily }
+    '^snapshot$'   { Invoke-Snapshot }
     '^sync$'       { Invoke-Script (Join-Path $Scripts 'git-sync.ps1') }
     '^financial$'  { Invoke-Py (Join-Path $Scripts 'fix_financial.py') @('run') }
     '^logs$'       { Show-Logs ($Rest | Select-Object -First 1) }

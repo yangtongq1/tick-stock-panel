@@ -20,7 +20,8 @@ PART_SIZE=64m
 [ -f "$KEY" ] || { echo "SSH 密钥不存在: $KEY"; exit 1; }
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+# 清理失败不改变退出码 (沙箱 safe-delete 可能拦截 rm -rf, 属无害收尾)
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
 echo "分片 ($PART_SIZE/片) ..."
 split -b "$PART_SIZE" -d -a 2 "$FILE" "$TMP/part."
