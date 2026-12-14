@@ -91,6 +91,7 @@ def _alpha101_items() -> list[dict]:
             "kind": "alpha101",
             "version": 1,
             "formula": meta["formula"],
+            "description": meta.get("description", ""),
             "direction": "none",
             "unit": "",
             "warmup_bars": 250,

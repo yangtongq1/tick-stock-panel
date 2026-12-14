@@ -230,7 +230,11 @@ function FactorCard({
         )}
       </div>
       <div className="font-mono text-[10px] text-muted">{item.id}</div>
-      <p className="break-all font-mono text-[11px] leading-relaxed text-secondary">{item.formula}</p>
+      {item.kind === 'alpha101' ? (
+        <p className="break-all text-[11px] leading-relaxed text-secondary">{item.description || item.formula}</p>
+      ) : (
+        <p className="break-all font-mono text-[11px] leading-relaxed text-secondary">{item.formula}</p>
+      )}
       <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/50 pt-2">
         <span className="min-w-0 truncate text-[10px] text-muted" title={`预热: ${item.warmup_bars > 1 ? `${item.warmup_bars} 个交易日` : '无需滚动窗口'} · 适用: ${assetLabel}`}>
           {item.warmup_bars > 1 ? `预热 ${item.warmup_bars} 日` : '无预热'} · {assetLabel}
@@ -352,7 +356,10 @@ function FactorDetailModal({
     ['跨标的可比', item.scale_free ? '是（可直接截面排序）' : '否（原值受价格尺度影响）'],
     ['依赖列', item.dependencies.length > 0 ? item.dependencies.join(', ') : '已物化列'],
     ...(item.kind === 'alpha101'
-      ? [['行业中性化', item.needs_industry ? '是（面板需含 industry 列，否则跳过计算）' : '否'] as [string, string]]
+      ? [
+          ['简介', item.description || '—'] as [string, string],
+          ['行业中性化', item.needs_industry ? '是（面板需含 industry 列，否则跳过计算）' : '否'] as [string, string],
+        ]
       : []),
   ]
   return (

@@ -1857,6 +1857,8 @@ export interface FactorLibraryItem {
   dependencies: string[]
   /** Alpha101 因子 (kind=alpha101): 是否需行业中性化 (面板含 industry 列才可计算) */
   needs_industry?: boolean
+  /** Alpha101 因子中文简介 (一句话说明该因子在衡量什么) */
+  description?: string
 }
 
 export interface FactorDslError {
