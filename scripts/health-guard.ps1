@@ -86,7 +86,7 @@ if ($waited -ge 15) { Write-Log "警告: 杀进程后 15s 端口 3018 仍被占�
 
 # 复用仓库幂等启动器拉起
 $env:NO_PROXY = "127.0.0.1,localhost,::1"
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "start-backend.ps1") | Out-Null
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\start-backend.ps1") | Out-Null
 Start-Sleep -Seconds 15
 
 # 探活确认 (不只看端口, 与检测同口径 — 防止"拉起但没就绪"的假成功)
