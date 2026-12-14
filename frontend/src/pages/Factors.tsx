@@ -7,22 +7,24 @@
  */
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { BookmarkCheck, FlaskConical, LibrarySquare, Search } from 'lucide-react'
+import { BarChart3, BookmarkCheck, FlaskConical, LibrarySquare, Search } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResourceTransferButton } from '@/components/ResourceTransferDialog'
 import { FactorDiscovery } from './backtest/FactorDiscovery'
 import { FactorComposite } from './factors/FactorComposite'
 import { FactorEditor } from './factors/FactorEditor'
 import { FactorLibrary } from './factors/FactorLibrary'
+import { Alpha101Rank } from './factors/Alpha101Rank'
 import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
 
-type Tab = 'discover' | 'create' | 'library'
+type Tab = 'discover' | 'create' | 'library' | 'rank'
 type CreateMode = 'editor' | 'composite'
 
 const TABS: Record<Tab, { title: string; icon: typeof Search; subtitle: string }> = {
   discover: { title: '发现', icon: Search, subtitle: '批量检验与挖掘: 哪些特征历史上与涨跌相关' },
   create: { title: '创建', icon: FlaskConical, subtitle: '写公式定义因子, 或勾选现有因子组合' },
   library: { title: '因子库', icon: LibrarySquare, subtitle: '因子注册表目录与生命周期管理' },
+  rank: { title: '排行', icon: BarChart3, subtitle: 'α101 每日灰度: 命中率与多空收益优劣排序' },
 }
 
 // 旧五 tab → 新三 tab; view/mode 让旧深链 (如 tab=mining&run=xx) 落到正确子视图
@@ -163,6 +165,9 @@ export function Factors() {
             onInspect={factorId => patchParams({ tab: 'discover', view: factorId.startsWith('alpha101_') ? 'alpha101' : 'batch', focus: factorId, edit: null, mode: null })}
             onEdit={factorId => patchParams({ tab: 'create', mode: 'editor', edit: factorId, focus: null, view: null })}
           />
+        )}
+        {activeTab === 'rank' && (
+          <Alpha101Rank />
         )}
       </main>
 

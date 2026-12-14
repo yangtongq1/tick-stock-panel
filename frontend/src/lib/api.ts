@@ -1996,6 +1996,37 @@ export interface Alpha101ICResult {
   note: string
 }
 
+// ===== Alpha101 每日灰度排行 (命中率 + 影响力) =====
+export interface Alpha101RankItem {
+  id: number
+  name: string
+  label: string
+  description: string
+  formula: string
+  needs_industry: boolean
+  obs: number
+  ic_mean: number | null
+  ic_ir: number | null
+  /** IC 方向命中率: 逐日截面 IC 为正的占比 */
+  ic_pos: number | null
+  /** 因子方向: 1 = 看多因子值大侧 / -1 = 反向看多因子值小侧 */
+  direction: 1 | -1 | null
+  /** 多空组合胜率: 方向对齐后多头组跑赢空头组的期数占比 */
+  ls_win_rate: number | null
+  /** 平均每期多空收益差 */
+  ls_mean_spread: number | null
+  /** 影响力: 方向对齐后多空组合几何累计收益 */
+  ls_cum_return: number | null
+}
+
+export interface Alpha101RankResult {
+  days: number
+  as_of: string | null
+  quantile: number
+  factors: Alpha101RankItem[]
+  note: string
+}
+
 // ===== Factor / strategy mining =====
 export type MiningBudgetProfile = 'exploratory' | 'balanced' | 'strict'
 export type MiningRunStatus =
@@ -3941,6 +3972,11 @@ export const api = {
   factorRankAlpha101IC: (days = 250, factorIds?: string[]) =>
     request<Alpha101ICResult>(
       `/api/factor-rank/alpha101/ic?days=${days}${factorIds && factorIds.length ? `&factor_ids=${encodeURIComponent(factorIds.join(','))}` : ''}`,
+      { timeoutMs: 300000 },
+    ),
+  factorRankAlpha101Rank: (days = 250, quantile = 0.2) =>
+    request<Alpha101RankResult>(
+      `/api/factor-rank/alpha101/rank?days=${days}&quantile=${quantile}`,
       { timeoutMs: 300000 },
     ),
 

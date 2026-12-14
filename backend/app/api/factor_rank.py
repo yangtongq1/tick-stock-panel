@@ -3826,6 +3826,152 @@ def alpha101_ic(
     }
 
 
+@router.get("/alpha101/rank")
+def alpha101_rank(
+    request: Request,
+    days: int = Query(default=250, ge=60, le=750, description="回看交易日数"),
+    quantile: float = Query(default=0.2, ge=0.05, le=0.5, description="多空组合每侧分位占比 (默认各 20%)"),
+):
+    """Alpha101 每日灰度排行: 逐因子算「命中率 + 影响力」并按影响力降序排序。
+
+    命中率两个口径 (用户要求两者都要):
+      - ic_pos       : 逐日截面 Pearson IC 为正的占比 (因子方向命中率)
+      - ls_win_rate  : 方向对齐后多头组跑赢空头组的期数占比 (多空组合胜率)
+    影响力口径 (用户要求多空累计收益):
+      - ls_cum_return : 方向对齐后多空组合 (每期多头组-空头组等权次日收益差) 的几何累计收益
+    附 ic_mean / ic_ir / ls_mean_spread 作参考。direction = sign(ic_mean) 对齐因子方向
+    (1=看多因子值大侧 / -1=反向看多因子值小侧), 行业中性化因子(19个)在无行业归属时 obs=0。
+    计算复用 /alpha101/ic 的分批物化 + 逐日 IC 逻辑, 额外在每个因子列上做逐日分位分组
+    求多空收益差, 全程 polars 向量化, 不落盘。
+    """
+    import numpy as np
+    from app.backtest.engine import history_load_start
+    from app.strategy.alpha101 import ALPHA101, compute_alpha101, alpha101_metadata
+
+    meta = {f["id"]: f for f in alpha101_metadata()}
+    target = sorted(ALPHA101)
+
+    engine = _get_engine(request)
+    today = cn_today()
+    start = history_load_start(engine, today, "stock", bars=days, minimum_days=400)
+    cols = ["symbol", "date", "open", "high", "low", "close", "volume", "amount", "turnover_rate"]
+    panel = engine.load_panel(None, start, today, columns=cols, asset_type="stock")
+    if panel.is_empty():
+        return {"days": 0, "as_of": None, "quantile": quantile, "factors": [], "note": "面板为空, 无可用数据。"}
+
+    panel = panel.sort(["symbol", "date"]).with_columns(
+        (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
+    )
+
+    industry_map = _load_industry_map(engine)
+    if not industry_map.is_empty():
+        panel = panel.join(industry_map, on="symbol", how="left")
+    has_industry = "industry" in panel.columns
+
+    base_cols = ["symbol", "date", "next_ret", "open", "high", "low", "close",
+                 "volume", "amount", "turnover_rate"]
+    if has_industry:
+        base_cols.append("industry")
+
+    def _ic_expr(col: str) -> pl.Expr:
+        dx = pl.col(col) - pl.col(col).mean()
+        dy = pl.col("next_ret") - pl.col("next_ret").mean()
+        cov = (dx * dy).mean()
+        vx = (dx * dx).mean()
+        vy = (dy * dy).mean()
+        return cov / (vx.sqrt() * vy.sqrt())
+
+    def _ls_spread(frame: pl.DataFrame, col: str, direction: int, q: float) -> np.ndarray | None:
+        """逐日多空组合收益差 (方向对齐后): 多头组=因子值"高"侧 (direction=1) 或"低"侧 (direction=-1)。"""
+        sub = frame.select(["date", "next_ret", col]).filter(
+            pl.col(col).is_not_null() & pl.col("next_ret").is_not_null()
+        )
+        if sub.height == 0:
+            return None
+        # rank 方向按 factor 方向翻转, 使"多头侧"永远 rank 最小
+        sub = sub.with_columns([
+            pl.col(col).rank(method="average", descending=direction > 0).over("date").alias("_rk"),
+            pl.len().over("date").alias("_n"),
+        ]).with_columns([
+            pl.when(pl.col("_rk") <= pl.col("_n") * q).then(pl.col("next_ret")).otherwise(None).alias("_long_ret"),
+            pl.when(pl.col("_rk") > pl.col("_n") * (1.0 - q)).then(pl.col("next_ret")).otherwise(None).alias("_short_ret"),
+        ])
+        daily = sub.group_by("date").agg([
+            pl.col("_long_ret").mean().alias("long_ret"),
+            pl.col("_short_ret").mean().alias("short_ret"),
+        ]).filter(pl.col("long_ret").is_not_null() & pl.col("short_ret").is_not_null())
+        if daily.height == 0:
+            return None
+        return (daily["long_ret"] - daily["short_ret"]).to_numpy()
+
+    out_list: list[dict] = []
+    batch = 15
+    for i in range(0, len(target), batch):
+        chunk = target[i:i + batch]
+        sub = panel.select(base_cols)
+        out = compute_alpha101(sub, factor_ids=chunk)
+        for c in out.columns:
+            if not c.startswith("alpha101"):
+                continue
+            fid = int(c.split("_")[-1])
+            m = meta.get(fid)
+            name = m["name"] if m else f"alpha101_{fid:03d}"
+            desc = m.get("description", "") if m else ""
+            formula = m["formula"] if m else ""
+            needs_industry = bool(m and m["needs_industry"])
+
+            ic = (
+                out.filter(pl.col("next_ret").is_not_null() & pl.col(c).is_not_null())
+                .group_by("date")
+                .agg(_ic_expr(c).alias("ic"))
+                .sort("date")
+                .drop_nulls(subset=["ic"])
+            )
+            series = ic["ic"].to_numpy()
+            series = series[np.isfinite(series)]
+            obs = int(series.size)
+
+            rec: dict = {
+                "id": fid, "name": name, "label": name.replace("alpha101", "α101", 1),
+                "description": desc, "formula": formula, "needs_industry": needs_industry,
+                "obs": obs, "ic_mean": None, "ic_ir": None, "ic_pos": None, "direction": None,
+                "ls_win_rate": None, "ls_mean_spread": None, "ls_cum_return": None,
+            }
+            if obs >= 20:
+                m_mean = float(np.mean(series))
+                s_std = float(np.std(series, ddof=1))
+                rec.update({
+                    "ic_mean": round(m_mean, 6),
+                    "ic_ir": round(m_mean / s_std, 6) if s_std > 1e-12 else 0.0,
+                    "ic_pos": round(float((series > 0).mean()), 4),
+                    "direction": 1 if m_mean >= 0 else -1,
+                })
+            direction = rec["direction"]
+            if direction is not None:
+                spread = _ls_spread(out, c, direction, quantile)
+                if spread is not None:
+                    spread = spread[np.isfinite(spread)]
+                    if spread.size >= 20:
+                        rec.update({
+                            "ls_win_rate": round(float((spread > 0).mean()), 4),
+                            "ls_mean_spread": round(float(np.mean(spread)), 6),
+                            "ls_cum_return": round(float(np.prod(1.0 + spread) - 1.0), 6),
+                        })
+            out_list.append(rec)
+
+    # 按影响力 (多空累计收益) 降序, None 排最后
+    out_list.sort(key=lambda r: (r["ls_cum_return"] is None, -(r["ls_cum_return"] or 0.0)))
+
+    as_of = str(panel["date"].max()) if panel.height else None
+    return {
+        "days": int(panel.select("date").unique().height),
+        "as_of": as_of,
+        "quantile": quantile,
+        "factors": out_list,
+        "note": "命中率=IC方向占比(ic_pos)+多空胜率(ls_win_rate); 影响力=方向对齐后多空组合几何累计收益(ls_cum_return)。direction=sign(ic_mean) 对齐因子方向(1看多/-1反向)。quantile 为每侧分位占比。",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Alpha191 因子库 (GTJA 191 短周期价量因子)
 # ---------------------------------------------------------------------------
