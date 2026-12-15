@@ -2498,6 +2498,7 @@ def _build_portfolio_inputs(
 
 
 @router.get("/portfolio")
+@singleflight("portfolio")
 def factor_portfolio(
     request: Request,
     top_k: int = Query(default=30, ge=10, le=100, description="候选池大小 (评分选举入池)"),
@@ -2589,6 +2590,7 @@ class PortfolioReplayModel(BaseModel):
 
 
 @router.post("/portfolio/replay")
+@singleflight("portfolio/replay")
 def factor_portfolio_replay(request: Request, body: PortfolioReplayModel):
     """核心闭环 walk-forward 回放: 加权组合 (Markowitz/Kelly/GARCH/HMM) vs 等权基线。
 
@@ -3142,6 +3144,7 @@ def factor_healthz(request: Request):
 
 
 @router.get("/attribution")
+@singleflight("attribution")
 def factor_attribution_endpoint(
     request: Request,
     days: int = Query(default=250, ge=60, le=750, description="回看交易日数"),
@@ -3342,6 +3345,7 @@ def factor_attribution_endpoint(
 
 
 @router.get("/attribution/account")
+@singleflight("attribution/account")
 def factor_attribution_account(
     request: Request,
     account: str = Query(default="default", description="模拟账户 id"),
@@ -3516,6 +3520,7 @@ def factor_attribution_account(
 
 
 @router.get("/risk-control")
+@singleflight("risk-control")
 def factor_risk_control(
     request: Request,
     top_k: int = Query(default=30, ge=10, le=100, description="候选池大小"),
