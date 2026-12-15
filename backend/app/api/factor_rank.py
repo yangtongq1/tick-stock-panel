@@ -3833,6 +3833,22 @@ def alpha101_ic(
 _ALPHA101_RANK_CACHE: dict[tuple[int, float], dict] = {}
 _ALPHA101_RANK_LOCK = threading.Lock()
 
+# 单飞 (single-flight) 锁: 同一 (days, quantile) 同一时刻只允许一个请求在重算, 其余阻塞等待
+# 复用其结果。用于根治「并发多个 rank 请求 + 财务同步」触发的 polars 并发死锁 (0 CPU 永久挂起)。
+_ALPHA101_RANK_LOCKS: dict[tuple[int, float], threading.Lock] = {}
+_ALPHA101_RANK_LOCKS_GUARD = threading.Lock()
+
+
+def _rank_singleflight_lock(key: tuple[int, float]) -> threading.Lock:
+    """惰性获取某 key 的单飞锁 (字典本身用独立 guard 锁保护, 避免竞态创建)。"""
+    with _ALPHA101_RANK_LOCKS_GUARD:
+        lock = _ALPHA101_RANK_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _ALPHA101_RANK_LOCKS[key] = lock
+        return lock
+
+
 
 @router.get("/alpha101/rank")
 def alpha101_rank(
@@ -3852,7 +3868,21 @@ def alpha101_rank(
     (1=看多因子值大侧 / -1=反向看多因子值小侧), 行业中性化因子(19个)在无行业归属时 obs=0。
     计算复用 /alpha101/ic 的分批物化 + 逐日 IC 逻辑, 额外在每个因子列上做逐日分位分组
     求多空收益差, 全程 polars 向量化, 不落盘。
+
+    单飞保护: 同一 (days, quantile) 并发请求串行化 —— 第一个算, 其余阻塞等待复用缓存结果,
+    从根源上杜绝「并发 rank + 财务同步」触发的 polars 并发死锁 (0 CPU 永久挂起)。
     """
+    key = (days, quantile)
+    lock = _rank_singleflight_lock(key)
+    lock.acquire()
+    try:
+        return _alpha101_rank_compute(request, days, quantile, refresh)
+    finally:
+        lock.release()
+
+
+def _alpha101_rank_compute(request: Request, days: int, quantile: float, refresh: bool):
+    """rank 纯计算体 (在单飞锁内执行): 加载面板 → 查缓存 → 逐因子 IC + 多空收益 → 写缓存。"""
     import numpy as np
     from app.backtest.engine import history_load_start
     from app.strategy.alpha101 import ALPHA101, compute_alpha101, alpha101_metadata
