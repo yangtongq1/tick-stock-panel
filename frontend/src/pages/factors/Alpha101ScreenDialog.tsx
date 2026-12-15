@@ -110,6 +110,7 @@ export function Alpha101ScreenDialog({
         >
           <option value="">全部</option>
           <option value="cyb">创业板</option>
+          <option value="kcb">科创板</option>
           <option value="sha">沪A</option>
           <option value="sza">深A</option>
         </select>
