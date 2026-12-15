@@ -11,10 +11,11 @@
  */
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronsUpDown, FlaskConical, RefreshCw, TrendingUp, Zap } from 'lucide-react'
+import { ChevronsUpDown, Filter, FlaskConical, RefreshCw, TrendingUp, Zap } from 'lucide-react'
 import { api, type Alpha101RankItem } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { fmtPct, priceColorClass } from '@/lib/format'
+import { Alpha101ScreenDialog } from './Alpha101ScreenDialog'
 
 type SortKey = 'ic_mean' | 'ic_ir' | 'ic_pos' | 'ls_win_rate' | 'ls_cum_return'
 
@@ -63,6 +64,7 @@ function SortableTh({ column, sortKey, sortAsc, onSort }: {
 export function Alpha101Rank() {
   const [sortKey, setSortKey] = useState<SortKey>('ls_cum_return')
   const [sortAsc, setSortAsc] = useState(false)
+  const [screenItem, setScreenItem] = useState<Alpha101RankItem | null>(null)
   const days = 250
   const quantile = 0.2
 
@@ -160,6 +162,7 @@ export function Alpha101Rank() {
                 {COLUMNS.map(col => (
                   <SortableTh key={col.key} column={col} sortKey={sortKey} sortAsc={sortAsc} onSort={applySort} />
                 ))}
+                <th className="w-20 px-3 py-2.5 text-right text-[11px] font-medium">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -215,6 +218,17 @@ export function Alpha101Rank() {
                     )} title="影响力: 多空组合几何累计收益">
                       {item.ls_cum_return == null ? '—' : fmtPct(item.ls_cum_return)}
                     </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setScreenItem(item)}
+                        className="inline-flex items-center gap-1 rounded-btn border border-accent/40 bg-accent/10 px-2 py-1 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20"
+                        title="按该因子当前最新截面筛出最适配个股 (方向沿用本行)"
+                      >
+                        <Filter className="h-3 w-3" />
+                        筛股
+                      </button>
+                    </td>
                   </tr>
                 )
               })}
@@ -233,6 +247,18 @@ export function Alpha101Rank() {
         <Zap className="h-3 w-3" />
         前 3 名高亮，绿色标记为累计收益 ≤ 0 的失效因子。
       </div>
+
+      {screenItem && (
+        <Alpha101ScreenDialog
+          key={screenItem.id}
+          factorId={screenItem.id}
+          label={screenItem.label}
+          description={screenItem.description}
+          formula={screenItem.formula}
+          defaultDirection={screenItem.direction ?? 1}
+          onClose={() => setScreenItem(null)}
+        />
+      )}
     </div>
   )
 }

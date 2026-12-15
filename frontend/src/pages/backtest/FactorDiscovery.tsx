@@ -1,7 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowDown, ArrowUp, BookmarkPlus, ChevronsUpDown, Clock, Expand, FlaskConical, Info, Layers3, ListFilter, ListPlus, Pickaxe, Play, Search, Sparkles, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, BookmarkPlus, ChevronsUpDown, Clock, Expand, Filter, FlaskConical, Info, Layers3, ListFilter, ListPlus, Pickaxe, Play, Search, Sparkles, X, Zap } from 'lucide-react'
 import { DatePicker } from '@/components/DatePicker'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
@@ -15,6 +15,7 @@ import { MiningWorkbench } from './MiningWorkbench'
 import { AutoMiningDialog } from './AutoMiningDialog'
 import { AddFactorSignalDialog } from './AddFactorSignalDialog'
 import { factorBatchCandidate } from './researchCandidates'
+import { Alpha101ScreenDialog } from '../factors/Alpha101ScreenDialog'
 
 const formatDate = (value: Date) => value.toISOString().slice(0, 10)
 const monthsAgo = (months: number) => {
@@ -957,6 +958,7 @@ function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
   const [selected, setSelected] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [days, setDays] = useState(250)
+  const [screenFactor, setScreenFactor] = useState<Alpha101ICFactor | null>(null)
   const initSel = useRef(false)
   const focusRan = useRef(false)
   const run = useMutation({
@@ -1112,6 +1114,7 @@ function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
                     <th className="px-3 py-2.5 text-right font-medium" title="t = IR·√n 正态近似 t 值">t 值</th>
                     <th className="px-3 py-2.5 text-right font-medium" title="Holm-Bonferroni 校正后 p 值 (FWER)">Holm p</th>
                     <th className="w-20 px-3 py-2.5 text-center font-medium">结论</th>
+                    <th className="w-20 px-3 py-2.5 text-center font-medium">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1142,6 +1145,17 @@ function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
                         <td className="px-3 py-3 text-right font-mono">{item.t_stat == null ? '—' : item.t_stat.toFixed(2)}</td>
                         <td className="px-3 py-3 text-right font-mono text-muted" title={`BH(FDR) q=${item.p_bh == null ? '—' : item.p_bh.toFixed(3)}`}>{item.p_holm == null ? '—' : item.p_holm.toFixed(3)}</td>
                         <td className="px-3 py-3 text-center"><span className={`inline-flex rounded-btn px-1.5 py-0.5 text-[10px] font-medium ${verdict.cls}`}>{verdict.label}</span></td>
+                        <td className="px-3 py-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => setScreenFactor(item)}
+                            className="inline-flex items-center gap-1 rounded-btn border border-accent/40 bg-accent/10 px-2 py-1 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20"
+                            title="按该因子当前最新截面筛出最适配个股 (方向按 IC 符号自动带入)"
+                          >
+                            <Filter className="h-3 w-3" />
+                            筛股
+                          </button>
+                        </td>
                       </tr>
                     )
                   })}
@@ -1162,6 +1176,18 @@ function Alpha101Discovery({ focusFactor }: { focusFactor?: string }) {
           </div>
         )}
       </section>
+
+      {screenFactor && (
+        <Alpha101ScreenDialog
+          key={screenFactor.id}
+          factorId={screenFactor.id}
+          label={`α101_${String(screenFactor.id).padStart(3, '0')}`}
+          description={descByName[screenFactor.name]}
+          formula={screenFactor.formula}
+          defaultDirection={screenFactor.ic_mean != null ? (screenFactor.ic_mean >= 0 ? 1 : -1) : 1}
+          onClose={() => setScreenFactor(null)}
+        />
+      )}
     </div>
   )
 }
