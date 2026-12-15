@@ -4094,6 +4094,7 @@ def alpha101_screen(
     top_k: int = Query(default=50, ge=1, le=500, description="返回适配个股数"),
     days: int = Query(default=300, ge=60, le=600, description="面板回看交易日数"),
     industry: str | None = Query(default=None, description="可选: 按同花顺行业过滤"),
+    board: str | None = Query(default=None, description="可选: 板块过滤 cyb=创业板 / sha=沪A / sza=深A(主板)"),
 ):
     """α101 因子筛股: 计算指定因子最新截面值, 按方向返回最适配的 top_k 只个股。
 
@@ -4146,6 +4147,25 @@ def alpha101_screen(
 
     if industry:
         latest = latest.filter(pl.col("industry") == industry)
+
+    if board:
+        b = board.lower()
+        sym = pl.col("symbol").str.to_uppercase()
+        if b == "cyb":
+            # 创业板: 300/301 开头 (深交所)
+            mask = sym.str.starts_with("300") | sym.str.starts_with("301")
+        elif b == "sha":
+            # 沪A: 上交所全部 A 股 (主板 600/601/603/605 + 科创板 688)
+            mask = sym.str.ends_with(".SH")
+        elif b == "sza":
+            # 深A: 深交所主板 (000/001/002/003), 不含创业板
+            mask = sym.str.ends_with(".SZ") & ~(sym.str.starts_with("300") | sym.str.starts_with("301"))
+        elif b == "all":
+            mask = None
+        else:
+            raise HTTPException(status_code=400, detail="board 必须为 cyb(创业板)/sha(沪A)/sza(深A)")
+        if mask is not None:
+            latest = latest.filter(mask)
 
     latest = latest.sort("_rk")
 

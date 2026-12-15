@@ -4014,9 +4014,10 @@ export const api = {
     topK = 50,
     days = 300,
     industry?: string,
+    board?: string,
   ) =>
     request<Alpha101ScreenResult>(
-      `/api/factor-rank/alpha101/screen?factor_id=${factorId}&direction=${direction}&top_k=${topK}&days=${days}${industry ? `&industry=${encodeURIComponent(industry)}` : ''}`,
+      `/api/factor-rank/alpha101/screen?factor_id=${factorId}&direction=${direction}&top_k=${topK}&days=${days}${industry ? `&industry=${encodeURIComponent(industry)}` : ''}${board ? `&board=${encodeURIComponent(board)}` : ''}`,
       { timeoutMs: 120000 },
     ),
 

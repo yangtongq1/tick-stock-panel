@@ -28,10 +28,11 @@ export function Alpha101ScreenDialog({
 }) {
   const [direction, setDirection] = useState<1 | -1>(defaultDirection)
   const [topK, setTopK] = useState(50)
+  const [board, setBoard] = useState('')
 
   const screen = useQuery({
-    queryKey: ['alpha101-screen', factorId, direction, topK],
-    queryFn: () => api.factorRankAlpha101Screen(factorId, direction, topK),
+    queryKey: ['alpha101-screen', factorId, direction, topK, board],
+    queryFn: () => api.factorRankAlpha101Screen(factorId, direction, topK, 300, undefined, board || undefined),
     staleTime: 60_000,
   })
 
@@ -99,6 +100,18 @@ export function Alpha101ScreenDialog({
           aria-label="返回数量"
         >
           {[20, 50, 100, 200].map(n => <option key={n} value={n}>{n}</option>)}
+        </select>
+        <span className="ml-2 text-[11px] text-muted">板块</span>
+        <select
+          value={board}
+          onChange={event => setBoard(event.target.value)}
+          className="rounded-input border border-border bg-surface px-2 py-1 text-xs text-foreground focus:border-accent focus:outline-none"
+          aria-label="板块"
+        >
+          <option value="">全部</option>
+          <option value="cyb">创业板</option>
+          <option value="sha">沪A</option>
+          <option value="sza">深A</option>
         </select>
       </div>
 
