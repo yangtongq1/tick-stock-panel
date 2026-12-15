@@ -2024,7 +2024,36 @@ export interface Alpha101RankResult {
   as_of: string | null
   quantile: number
   factors: Alpha101RankItem[]
+  cached?: boolean
   note: string
+}
+
+// ===== Alpha101 因子筛股 (单因子适配个股) =====
+export interface Alpha101ScreenRow {
+  symbol: string
+  name: string
+  industry: string | null
+  /** 因子原始值 (行业中性化因子已中性化) */
+  factor_value: number
+  /** 方向对齐后的截面百分位 (0,1], 1 = 该因子下最适配 */
+  rank: number
+  /** 因子原始值截面 z-score */
+  zscore: number | null
+}
+
+export interface Alpha101ScreenResult {
+  factor: {
+    id: number
+    name: string
+    formula: string
+    needs_industry: boolean
+    description: string
+  }
+  direction: 1 | -1
+  latest_date: string | null
+  total: number
+  rows: Alpha101ScreenRow[]
+  note?: string
 }
 
 // ===== Factor / strategy mining =====
@@ -3978,6 +4007,17 @@ export const api = {
     request<Alpha101RankResult>(
       `/api/factor-rank/alpha101/rank?days=${days}&quantile=${quantile}`,
       { timeoutMs: 300000 },
+    ),
+  factorRankAlpha101Screen: (
+    factorId: number,
+    direction: 1 | -1 = 1,
+    topK = 50,
+    days = 300,
+    industry?: string,
+  ) =>
+    request<Alpha101ScreenResult>(
+      `/api/factor-rank/alpha101/screen?factor_id=${factorId}&direction=${direction}&top_k=${topK}&days=${days}${industry ? `&industry=${encodeURIComponent(industry)}` : ''}`,
+      { timeoutMs: 120000 },
     ),
 
   watchlistList: () => request<{ symbols: WatchlistEntry[] }>('/api/watchlist'),

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timedelta
 
 import polars as pl
@@ -3826,11 +3827,19 @@ def alpha101_ic(
     }
 
 
+# α101 每日排行结果缓存：键 (days, quantile) -> {"as_of": 面板最新日期, "payload": 结果 dict}。
+# 排行重算约 263s, 且同一交易日内结果稳定 (面板不变), 故按面板最新日期 (as_of) 缓存；
+# 数据未更新时同日后续请求秒回, 避免 automation 反复全量重算触发超时。
+_ALPHA101_RANK_CACHE: dict[tuple[int, float], dict] = {}
+_ALPHA101_RANK_LOCK = threading.Lock()
+
+
 @router.get("/alpha101/rank")
 def alpha101_rank(
     request: Request,
     days: int = Query(default=250, ge=60, le=750, description="回看交易日数"),
     quantile: float = Query(default=0.2, ge=0.05, le=0.5, description="多空组合每侧分位占比 (默认各 20%)"),
+    refresh: bool = Query(default=False, description="忽略缓存强制重算"),
 ):
     """Alpha101 每日灰度排行: 逐因子算「命中率 + 影响力」并按影响力降序排序。
 
@@ -3858,6 +3867,17 @@ def alpha101_rank(
     panel = engine.load_panel(None, start, today, columns=cols, asset_type="stock")
     if panel.is_empty():
         return {"days": 0, "as_of": None, "quantile": quantile, "factors": [], "note": "面板为空, 无可用数据。"}
+
+    # 缓存命中: 同 (days, quantile) 且面板最新日期未变 → 直接返回上次结果 (含 cached 标记)
+    panel_max = str(panel["date"].max()) if panel.height else None
+    if not refresh:
+        with _ALPHA101_RANK_LOCK:
+            cached = _ALPHA101_RANK_CACHE.get((days, quantile))
+        if cached and cached.get("as_of") == panel_max:
+            payload = dict(cached["payload"])
+            payload["cached"] = True
+            return payload
+
 
     panel = panel.sort(["symbol", "date"]).with_columns(
         (pl.col("close").shift(-1) / pl.col("close") - 1).over("symbol").alias("next_ret")
@@ -3963,12 +3983,109 @@ def alpha101_rank(
     out_list.sort(key=lambda r: (r["ls_cum_return"] is None, -(r["ls_cum_return"] or 0.0)))
 
     as_of = str(panel["date"].max()) if panel.height else None
-    return {
+    result = {
         "days": int(panel.select("date").unique().height),
         "as_of": as_of,
         "quantile": quantile,
         "factors": out_list,
+        "cached": False,
         "note": "命中率=IC方向占比(ic_pos)+多空胜率(ls_win_rate); 影响力=方向对齐后多空组合几何累计收益(ls_cum_return)。direction=sign(ic_mean) 对齐因子方向(1看多/-1反向)。quantile 为每侧分位占比。",
+    }
+    with _ALPHA101_RANK_LOCK:
+        _ALPHA101_RANK_CACHE[(days, quantile)] = {"as_of": as_of, "payload": result}
+    return result
+
+
+@router.get("/alpha101/screen")
+def alpha101_screen(
+    request: Request,
+    factor_id: int = Query(..., ge=1, le=101, description="α101 因子 id (1-101)"),
+    direction: int = Query(default=1, ge=-1, le=1, description="因子方向: 1=看多因子值大侧, -1=看多因子值小侧(反向)"),
+    top_k: int = Query(default=50, ge=1, le=500, description="返回适配个股数"),
+    days: int = Query(default=300, ge=60, le=600, description="面板回看交易日数"),
+    industry: str | None = Query(default=None, description="可选: 按同花顺行业过滤"),
+):
+    """α101 因子筛股: 计算指定因子最新截面值, 按方向返回最适配的 top_k 只个股。
+
+    与 /alpha101/rank 的 direction 语义一致 (1=看多因子值大侧 / -1=反向看多因子值小侧),
+    但只算单个因子、只取最新一期截面, 因此速度快得多 (毫秒~秒级)。返回每只个股的因子
+    原始值、方向对齐后的截面百分位 rank(0,1] (1=最适配) 与 z-score。行业中性化因子
+    (19 个) 在无行业归属时跳过并返回空。
+    """
+    from app.backtest.engine import history_load_start
+    from app.strategy.alpha101 import ALPHA101, compute_alpha101, alpha101_metadata
+
+    if direction not in (1, -1):
+        raise HTTPException(status_code=400, detail="direction 必须为 1 或 -1")
+
+    meta = {f["id"]: f for f in alpha101_metadata()}
+    fm = meta.get(factor_id)
+    if fm is None:
+        raise HTTPException(status_code=404, detail=f"α101 因子 {factor_id} 不存在")
+
+    engine = _get_engine(request)
+    today = cn_today()
+    start = history_load_start(engine, today, "stock", bars=days, minimum_days=400)
+    cols = ["symbol", "date", "open", "high", "low", "close", "volume", "amount", "turnover_rate"]
+    panel = engine.load_panel(None, start, today, columns=cols, asset_type="stock")
+    if panel.is_empty():
+        return {"factor": fm, "direction": direction, "latest_date": None, "total": 0, "rows": []}
+
+    panel = panel.sort(["symbol", "date"])
+
+    industry_map = _load_industry_map(engine)
+    if not industry_map.is_empty():
+        panel = panel.join(industry_map, on="symbol", how="left")
+
+    computed = compute_alpha101(panel, factor_ids=[factor_id])
+    col = f"alpha101_{factor_id:03d}"
+    if col not in computed.columns:
+        return {
+            "factor": fm, "direction": direction, "latest_date": None, "total": 0, "rows": [],
+            "note": "该因子无可用计算值 (行业中性化因子缺行业归属时会跳过)。",
+        }
+
+    latest = computed.filter(pl.col("date") == pl.col("date").max()).filter(pl.col(col).is_not_null())
+
+    # 方向对齐后的截面百分位 rank(0,1] (1=最适配) + z-score
+    latest = latest.with_columns([
+        pl.col(col).rank(method="average", descending=direction > 0).over("date").alias("_rk"),
+        pl.len().over("date").alias("_n"),
+        ((pl.col(col) - pl.col(col).mean()) / pl.col(col).std(ddof=0)).over("date").alias("zscore"),
+    ]).with_columns((pl.col("_rk") / pl.col("_n")).alias("rank"))
+
+    if industry:
+        latest = latest.filter(pl.col("industry") == industry)
+
+    latest = latest.sort("_rk")
+
+    name_map = _load_name_map(engine)
+    if not name_map.is_empty():
+        latest = latest.join(name_map.select(["symbol", "name"]), on="symbol", how="left")
+    if "name" not in latest.columns:
+        latest = latest.with_columns(pl.col("symbol").alias("name"))
+
+    total = latest.height
+    latest = latest.head(top_k)
+
+    rows = []
+    for row in latest.iter_rows(named=True):
+        rows.append({
+            "symbol": row["symbol"],
+            "name": row["name"],
+            "industry": row.get("industry"),
+            "factor_value": row[col],
+            "rank": round(float(row["rank"]), 6),
+            "zscore": round(float(row["zscore"]), 6) if row["zscore"] is not None else None,
+        })
+
+    return {
+        "factor": fm,
+        "direction": direction,
+        "latest_date": str(latest["date"][0]) if latest.height else None,
+        "total": total,
+        "rows": rows,
+        "note": "rank=方向对齐后的截面百分位(0,1], 1 表示该因子下最适配; zscore=因子原始值截面 z-score。",
     }
 
 
