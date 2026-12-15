@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import functools
+import json
+import logging
+import os
 import threading
 from datetime import datetime, timedelta
 
@@ -3909,6 +3912,69 @@ def _rank_singleflight_lock(key: tuple[int, float]) -> threading.Lock:
         return lock
 
 
+# ── rank 磁盘缓存 ──────────────────────────────────────────────────────────
+# 内存缓存 (_ALPHA101_RANK_CACHE) 进程重启即清零, 而冷计算单发 200~350s (且常被
+# 财务同步抢 CPU 拖到 300s+)。为让「第二次加载」(含重启后) 真正秒回, 把结果同时
+# 落盘 JSON: 命中检查时内存 miss 后回退读盘, 进程重启也不再重算。
+# 文件名含 (days, quantile) 请求参数; 内容含 as_of (面板最新日期) 与 payload。
+_log = logging.getLogger(__name__)
+
+
+def _rank_cache_dir(data_dir):
+    if data_dir is None:
+        return None
+    return data_dir / "alpha101_rank"
+
+
+def _rank_cache_path(data_dir, days: int, quantile: float):
+    d = _rank_cache_dir(data_dir)
+    if d is None:
+        return None
+    # quantile 取紧凑十进制 (0.2 -> "0.2", 0.25 -> "0.25"), 避免浮点噪声进文件名
+    q = f"{quantile:g}"
+    return d / f"rank_{days}_{q}.json"
+
+
+def _rank_cache_load(data_dir, days: int, quantile: float):
+    p = _rank_cache_path(data_dir, days, quantile)
+    if p is None or not p.exists():
+        return None
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rank_cache_save(data_dir, days: int, quantile: float, as_of: str, payload: dict) -> None:
+    p = _rank_cache_path(data_dir, days, quantile)
+    if p is None:
+        return
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"as_of": as_of, "payload": payload}, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception as e:  # noqa: BLE001
+        _log.warning("alpha101 rank 磁盘缓存写入失败: %s", e)
+
+
+def _rank_cache_hit(data_dir, days: int, quantile: float, as_of) -> dict | None:
+    """内存 miss 后回退读盘; 命中返回 payload (dict), 否则 None。as_of 用日期前10位比较。"""
+    if data_dir is None:
+        return None
+    disk = _rank_cache_load(data_dir, days, quantile)
+    if not disk:
+        return None
+    cached_as_of = str(disk.get("as_of") or "")
+    if cached_as_of[:10] and cached_as_of[:10] == str(as_of or "")[:10]:
+        payload = disk.get("payload")
+        if isinstance(payload, dict):
+            return dict(payload)
+    return None
+
+
 
 @router.get("/alpha101/rank")
 def alpha101_rank(
@@ -3952,6 +4018,30 @@ def _alpha101_rank_compute(request: Request, days: int, quantile: float, refresh
 
     engine = _get_engine(request)
     today = cn_today()
+
+    # ── 缓存命中检查提前到 load_panel 之前 ──
+    # 用 kline_daily 最新分区日期作 as_of (仅遍历目录名, 毫秒级), 命中则直接返回,
+    # 完全跳过「加载 145 万行面板 + 101 因子全量重算」(后者单发约 260s)。
+    # 这是「第二次加载秒回」的关键: 此前缓存检查放在 load_panel 之后, 每次请求都要
+    # 先加载全量面板才判断缓存, 导致缓存形同虚设、第二次依旧很慢。
+    if not refresh:
+        data_dir = _data_dir(engine)
+        kline_latest = _latest_partition_date(data_dir, "kline_daily")
+        if kline_latest is not None:
+            as_of_fast = kline_latest.isoformat()
+            with _ALPHA101_RANK_LOCK:
+                cached = _ALPHA101_RANK_CACHE.get((days, quantile))
+            if cached and cached.get("as_of") == as_of_fast:
+                payload = dict(cached["payload"])
+                payload["cached"] = True
+                return payload
+            # 内存 miss → 回退读盘: 进程重启后内存缓存清空, 但磁盘缓存仍在,
+            # 命中则直接秒回, 完全跳过 145 万行面板加载 + 101 因子全量重算。
+            disk = _rank_cache_hit(data_dir, days, quantile, as_of_fast)
+            if disk is not None:
+                disk["cached"] = True
+                return disk
+
     start = history_load_start(engine, today, "stock", bars=days, minimum_days=400)
     cols = ["symbol", "date", "open", "high", "low", "close", "volume", "amount", "turnover_rate"]
     panel = engine.load_panel(None, start, today, columns=cols, asset_type="stock")
@@ -3967,6 +4057,12 @@ def _alpha101_rank_compute(request: Request, days: int, quantile: float, refresh
             payload = dict(cached["payload"])
             payload["cached"] = True
             return payload
+        # 内存 miss → 回退读盘 (此处用面板最新日期作 as_of, 兜底早检因日期格式
+        # 差异未命中、但面板已加载的场景)。
+        disk = _rank_cache_hit(_data_dir(engine), days, quantile, panel_max)
+        if disk is not None:
+            disk["cached"] = True
+            return disk
 
 
     panel = panel.sort(["symbol", "date"]).with_columns(
@@ -4083,6 +4179,8 @@ def _alpha101_rank_compute(request: Request, days: int, quantile: float, refresh
     }
     with _ALPHA101_RANK_LOCK:
         _ALPHA101_RANK_CACHE[(days, quantile)] = {"as_of": as_of, "payload": result}
+    # 同步落盘: 进程重启后内存缓存清空, 但磁盘缓存仍在, 第二次加载(含重启后) 直接秒回。
+    _rank_cache_save(_data_dir(engine), days, quantile, as_of, result)
     return result
 
 

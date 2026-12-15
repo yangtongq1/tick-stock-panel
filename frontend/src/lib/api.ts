@@ -4006,7 +4006,7 @@ export const api = {
   factorRankAlpha101Rank: (days = 250, quantile = 0.2) =>
     request<Alpha101RankResult>(
       `/api/factor-rank/alpha101/rank?days=${days}&quantile=${quantile}`,
-      { timeoutMs: 300000 },
+      { timeoutMs: 600000 },
     ),
   factorRankAlpha101Screen: (
     factorId: number,
