@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import functools
 import threading
 from datetime import datetime, timedelta
 
@@ -16,6 +17,50 @@ from app.market_time import cn_today
 from app.api.backtest import _get_engine
 
 router = APIRouter(prefix="/api/factor-rank", tags=["factor-rank"])
+
+
+# 通用单飞 (single-flight) 装饰器: 按 (端点名, 请求参数) 构造 key, 同 key 并发请求串行化——
+# 第一个执行重算, 其余阻塞等待复用其结果。与 /alpha101/rank 的手写单飞锁同源, 用于根治
+# 「并发多个重端点 + 财务同步」触发的 polars 并发死锁 (0 CPU 永久挂起)。仅用于会触发全量
+# polars 重算的重端点; 轻量读取端点 (/presets /industries /concepts 等) 不加锁。
+# 注意: 必须定义在模块顶部 (各端点的 @singleflight(...) 装饰器在 import 时即求值)。
+_GENERIC_SF_LOCKS: dict[tuple, threading.Lock] = {}
+_GENERIC_SF_LOCKS_GUARD = threading.Lock()
+
+
+def _generic_sf_lock(key: tuple) -> threading.Lock:
+    with _GENERIC_SF_LOCKS_GUARD:
+        lock = _GENERIC_SF_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _GENERIC_SF_LOCKS[key] = lock
+        return lock
+
+
+def _sf_hashable(v):
+    try:
+        hash(v)
+        return v
+    except TypeError:
+        return str(v)
+
+
+def singleflight(prefix: str):
+    """端点单飞装饰器: 同 (prefix + 查询参数) 的并发请求串行化, 其余阻塞等待复用计算结果。"""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            key_items = [(k, _sf_hashable(v)) for k, v in sorted(kwargs.items()) if k != "request"]
+            key = (prefix, tuple(key_items))
+            lock = _generic_sf_lock(key)
+            lock.acquire()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                lock.release()
+        return wrapper
+    return deco
+
 
 # 5 风格因子（2026-12-08 子因子级 IC 诊断后精简：删除 17 个纯噪声/负信号子因子）。
 # 原 8 风格（动量/质量/成长/价值/规模/低波动/交易活跃度/技术）删去成长/规模/技术 3 个整风格：
@@ -804,6 +849,7 @@ def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFram
 
 
 @router.get("/rank")
+@singleflight("rank")
 def factor_rank(
     request: Request,
     industry: str | None = Query(default=None, description="行业过滤（同花顺行业名）"),
@@ -1100,6 +1146,7 @@ def _build_daily_ic(request: Request, days: int, preset: str | None) -> tuple[pl
 
 
 @router.get("/ic")
+@singleflight("ic")
 def factor_ic(
     request: Request,
     days: int = Query(default=120, ge=30, le=500, description="回看交易日数"),
@@ -1171,6 +1218,7 @@ def factor_ic(
 
 
 @router.get("/ic/factors")
+@singleflight("ic/factors")
 def factor_ic_factors(
     request: Request,
     days: int = Query(default=250, ge=30, le=500, description="回看交易日数"),
@@ -1296,6 +1344,7 @@ def factor_ic_factors(
 
 
 @router.get("/factor-quality")
+@singleflight("factor-quality")
 def factor_quality(
     request: Request,
     days: int = Query(default=250, ge=30, le=750, description="回看交易日数"),
@@ -1385,6 +1434,7 @@ def factor_quality(
 
 
 @router.get("/factor-neutralize")
+@singleflight("factor-neutralize")
 def factor_neutralize(
     request: Request,
     days: int = Query(default=250, ge=30, le=750, description="回看交易日数"),
@@ -1555,6 +1605,7 @@ def factor_neutralize(
 
 
 @router.get("/low-beta-pool")
+@singleflight("low-beta-pool")
 def factor_low_beta_pool(
     request: Request,
     days: int = Query(default=120, ge=60, le=250, description="β 回归回看交易日数"),
@@ -1667,6 +1718,7 @@ def factor_low_beta_pool(
 
 
 @router.get("/backtest-robustness")
+@singleflight("backtest-robustness")
 def factor_backtest_robustness(
     request: Request,
     days: int = Query(default=250, ge=120, le=750, description="回看交易日数"),
@@ -1741,6 +1793,7 @@ def factor_backtest_robustness(
 
 
 @router.get("/ic/rolling")
+@singleflight("ic/rolling")
 def factor_ic_rolling(
     request: Request,
     days: int = Query(default=250, ge=60, le=750, description="回看交易日数（需足够长以覆盖多段）"),
@@ -3584,6 +3637,7 @@ def alpha101_catalog():
 
 
 @router.get("/alpha101/values")
+@singleflight("alpha101/values")
 def alpha101_values(
     request: Request,
     factor_ids: str | None = Query(default=None, description="逗号分隔因子 id, 默认全部"),
@@ -3679,6 +3733,7 @@ def alpha101_values(
 
 
 @router.get("/alpha101/ic")
+@singleflight("alpha101/ic")
 def alpha101_ic(
     request: Request,
     days: int = Query(default=250, ge=60, le=750, description="回看交易日数"),
@@ -4131,6 +4186,7 @@ def alpha191_catalog():
 
 
 @router.get("/alpha191/values")
+@singleflight("alpha191/values")
 def alpha191_values(
     request: Request,
     factor_ids: str | None = Query(default=None, description="逗号分隔因子 id, 默认全部 (stub #30 跳过)"),
