@@ -20,6 +20,12 @@
 - TOP1：α101_001（cum +274.07%，win 59.04%，ic_pos 50.00%，dir -1）。
 - BOTTOM1：α101_096（cum -35.34%，win 43.95%，ic_pos 52.92%，dir 1）。
 
+### 2026-12-16（as_of 2026-12-16, days=266, quantile=0.2）
+- 总因子 101，有效 83，累计收益为正 70。
+- TOP1：α101_001（cum +273.28%，win 58.73%，ic_pos 50.19%，dir -1）。
+- BOTTOM1：α101_096（cum -35.53%，win 43.78%，ic_pos 52.71%，dir 1）。
+- 本次 17:00 触发时后端已缓存当日结果（rank 请求 0.02s 返回 200，46KB），无需等待财务同步窗口。
+
 ## 关键教训（2026-12-15 新增）
 - 每日 16:21 触发的全量财务同步（income 33 万条→balance_sheet→cash_flow）会占满 DuckDB 写锁与磁盘 IO，把 load_panel 从 ~1s 拖到 ~63s，并让首次 12-15 数据的 rank 重算 >20 分钟超时。
 - **并发多个 rank 请求 + 财务同步会触发 polars 并发死锁（0 CPU 永久挂起，/docs 都超时）**，即 watchdog.py 记载的事故形态。此时唯一解：`Stop-Process -Id <pid> -Force` 杀后端 + 按 start_backend_once.bat 命令重启（`./.venv/Scripts/python.exe -m uvicorn app.main:app --env-file ../.env --host 0.0.0.0 --port 3018`），重启后 rank 单发 262s 即返回。
