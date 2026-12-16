@@ -290,6 +290,11 @@ def _dimension_rank(rows: list[dict], repo, kind: str, limit: int = 20, level: i
     groups: dict[str, dict[str, dict]] = {}
     group_source: dict[str, str] = {}  # 组名 → 首个命中的扩展字段 "configId.field" (看板成分股弹窗用)
     for config in store.load_all():
+        # 行业维度: 涨停/跌停/炸板池(东财 zt_pool)的"所属行业"是异动股的附带标签,
+        # 且东财口径被截断为 4 字(如"房地产开"/"计算机设"/"汽车零部"), 混入会污染
+        # 行业热度榜名称。行业分类只用全市场完整源(同花顺 ext_hy_ths, 6027 只)。
+        if kind == "industry" and "股池" in (config.label or ""):
+            continue
         field = _dimension_field(config, kind)
         if not field:
             continue
