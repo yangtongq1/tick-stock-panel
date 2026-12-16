@@ -899,6 +899,18 @@ def run_now(
         logger.warning("factor_live rebalance failed (soft): %s", e)
         stage_errors.append(f"factor_live: {e}")
 
+    # Step 2.7.7: α101 排行盘后预热 — 预计算并落盘, 让次日首次访问直接命中磁盘缓存秒回。
+    # 计算量等同一次冷请求 (200~350s), 但发生在盘后管道内, 不占用盘中交互等待。
+    # 纯缓存优化: 失败只记日志、不 append stage_errors (数据仍正确, 仅次日首次访问慢一次)。
+    try:
+        from app.backtest.engine import BacktestEngine
+        from app.api.factor_rank import precompute_alpha101_rank
+        _alpha101_engine = BacktestEngine(repo)
+        precompute_alpha101_rank(_alpha101_engine, days=250, quantile=0.2)
+        logger.info("alpha101 rank precomputed (days=250, quantile=0.2)")
+    except Exception as e:  # noqa: BLE001 — 纯优化软失败, 不影响数据正确性
+        logger.warning("alpha101 rank precompute failed (soft): %s", e)
+
     # Step 2.8: 模拟盘结算: 顺延单按当日开盘/收盘撮合 → 除权调整 → 定版净值。
     # 幂等: 重跑同日不会重复成交/二次除权 (订单状态与 corp_action 台账守卫)。
     # 必须在日K/除权同步之后, 才能读到当日 raw OHLC 与因子。核心账务不受

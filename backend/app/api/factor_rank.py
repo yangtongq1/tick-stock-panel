@@ -4008,7 +4008,17 @@ def alpha101_rank(
 
 
 def _alpha101_rank_compute(request: Request, days: int, quantile: float, refresh: bool):
-    """rank 纯计算体 (在单飞锁内执行): 加载面板 → 查缓存 → 逐因子 IC + 多空收益 → 写缓存。"""
+    """rank 计算体 (在单飞锁内执行) — 从 request 取 engine 后委托给核心计算。"""
+    engine = _get_engine(request)
+    return _alpha101_rank_compute_engine(engine, days, quantile, refresh)
+
+
+def _alpha101_rank_compute_engine(engine, days: int, quantile: float, refresh: bool):
+    """rank 纯计算体 (engine 已就绪): 加载面板 → 查缓存 → 逐因子 IC + 多空收益 → 写缓存。
+
+    不依赖 Request, 供 API 端点 (经 _alpha101_rank_compute) 与盘后管道预计算
+    (precompute_alpha101_rank) 复用 —— pipeline 里直接用 BacktestEngine(repo) 调用。
+    """
     import numpy as np
     from app.backtest.engine import history_load_start
     from app.strategy.alpha101 import ALPHA101, compute_alpha101, alpha101_metadata
@@ -4016,7 +4026,6 @@ def _alpha101_rank_compute(request: Request, days: int, quantile: float, refresh
     meta = {f["id"]: f for f in alpha101_metadata()}
     target = sorted(ALPHA101)
 
-    engine = _get_engine(request)
     today = cn_today()
 
     # ── 缓存命中检查提前到 load_panel 之前 ──
@@ -4182,6 +4191,16 @@ def _alpha101_rank_compute(request: Request, days: int, quantile: float, refresh
     # 同步落盘: 进程重启后内存缓存清空, 但磁盘缓存仍在, 第二次加载(含重启后) 直接秒回。
     _rank_cache_save(_data_dir(engine), days, quantile, as_of, result)
     return result
+
+
+def precompute_alpha101_rank(engine, days: int = 250, quantile: float = 0.2) -> dict:
+    """盘后管道预热: 预计算 α101 排行并落盘, 让次日首次访问直接命中磁盘缓存秒回。
+
+    由 daily_pipeline 在日K/enriched 同步完成后调用 (refresh=True 强制重算当日);
+    计算量等同一次冷请求 (200~350s), 但发生在盘后, 不占用盘中交互等待。
+    软失败由调用方兜底, 不影响主管道。
+    """
+    return _alpha101_rank_compute_engine(engine, days, quantile, refresh=True)
 
 
 @router.get("/alpha101/screen")
