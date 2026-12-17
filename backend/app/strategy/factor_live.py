@@ -415,6 +415,53 @@ def save_live_config(data_dir, account_id: str, cfg: dict[str, Any]) -> dict[str
     return merged
 
 
+def _live_target_path(data_dir, account_id: str):
+    from app.strategy import paper
+    return paper._root(data_dir, account_id) / "live_target.json"
+
+
+def save_live_target(data_dir, account_id: str, target: list[dict],
+                     cfg: dict[str, Any]) -> dict[str, Any]:
+    """持久化当期调仓目标组合 (top N), 供执行镜像/前端盘前读取 (秒回, 不重算截面)。
+
+    target: 按综合分降序的当日截面 [{symbol, name, close}, ...], 有效目标 = 前 top_n。
+    写入 data/paper/accounts/{acc}/live_target.json (原子写)。
+
+    2026-12-17 加: quant-system 以 TSP 为策略大脑、盘前镜像执行, 需要一份稳定的
+    「当期目标组合」快照——/live/plan 实时重算截面太慢 (盘中 2min+ 超时), 盘前不可用。
+    """
+    from app.services.fs_utils import atomic_write_text
+    import json
+    from datetime import datetime
+    top_n = int(cfg.get("top_n", 10))
+    payload = {
+        "account": account_id,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "rebalance_date": cfg.get("last_rebalance_date"),
+        "preset": cfg.get("preset"),
+        "top_n": top_n,
+        "size_value": float(cfg.get("size_value", 50000.0)),
+        "rebalance_days": int(cfg.get("rebalance_days", 5)),
+        "order_type": cfg.get("order_type", "next_open"),
+        "target": [dict(t) for t in target[:top_n]],
+    }
+    atomic_write_text(_live_target_path(data_dir, account_id),
+                      json.dumps(payload, ensure_ascii=False, indent=2))
+    return payload
+
+
+def load_live_target(data_dir, account_id: str) -> dict[str, Any] | None:
+    """读取持久化的当期目标组合 (无则 None)。"""
+    p = _live_target_path(data_dir, account_id)
+    if not p.exists():
+        return None
+    try:
+        import json
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
 def list_live_accounts(data_dir) -> list[dict[str, Any]]:
     """扫描全部账户, 返回带 factor_live 配置的账户 (含启用状态)。"""
     from app.strategy import paper

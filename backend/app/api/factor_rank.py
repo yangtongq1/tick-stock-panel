@@ -2237,6 +2237,72 @@ def factor_live_plan(request: Request, account: str = Query(...)):
     return plan
 
 
+@router.get("/live/target")
+def factor_live_target(request: Request, account: str = Query(...)):
+    """当期目标组合快照 (持久化, 秒回, 供执行镜像盘前读取)。
+
+    与 /live/plan 的差异: /live/plan 实时重算全市场截面因子 (盘中 2min+ 超时,
+    盘前不可用); 本端点读 daily_pipeline 调仓时持久化的 live_target.json, 零重算。
+
+    2026-12-17 加: quant-system 以 TSP 为策略大脑、盘前镜像执行 (严格跟随
+    rebalance_days 调仓节奏)。quant 盘前 08:30 调本端点拿到「上一交易日收盘
+    确定的下一期目标组合」+ is_rebalance_exec_day, 据此决定是否下 QMT 单。
+    """
+    from app.strategy import factor_live
+    from app.strategy import paper
+
+    data_dir = request.app.state.repo.store.data_dir
+    try:
+        account = paper.validate_account_id(account)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    snap = factor_live.load_live_target(data_dir, account)
+    cfg = factor_live.load_live_config(data_dir, account)
+    if snap is None:
+        # 尚无调仓快照 (账户新建但每日管道未跑过): 返回空目标, 不报 404
+        return {
+            "account": account,
+            "exists": False,
+            "target": [],
+            "rebalance_date": None,
+            "is_rebalance_exec_day": False,
+            "config": cfg,
+        }
+
+    # 执行日判定: rebalance_date 落在「最近交易日」(昨日收盘后调仓, 今日开盘执行)。
+    from app.market_time import cn_now
+    from datetime import timedelta as _td
+    exec_day = False
+    if snap.get("rebalance_date"):
+        try:
+            from datetime import datetime as _dt
+            rd = _dt.fromisoformat(str(snap["rebalance_date"])[:10]).date()
+            today = cn_now().date()
+            d = today - _td(days=1)
+            while d.weekday() >= 5:
+                d -= _td(days=1)
+            exec_day = (rd == d)
+        except (ValueError, TypeError):
+            exec_day = False
+
+    return {
+        "account": account,
+        "exists": True,
+        "target": snap.get("target", []),
+        "rebalance_date": snap.get("rebalance_date"),
+        "generated_at": snap.get("generated_at"),
+        "is_rebalance_exec_day": exec_day,
+        "config": {
+            "preset": snap.get("preset"),
+            "top_n": snap.get("top_n"),
+            "size_value": snap.get("size_value"),
+            "rebalance_days": snap.get("rebalance_days"),
+            "order_type": snap.get("order_type"),
+        },
+    }
+
+
 # ── 宏观流动性 (东财 datacenter 月频报表, 经本地 aksource /macro) ──────────
 # 宏观流动性不是截面因子 (无法给单只股票打 z-score), 而是「市场 beta / 风格切换」
 # 的择时参考: M2 同比加速 (放水) 通常利好权益 (风险偏好抬升、估值扩张), M2 收紧

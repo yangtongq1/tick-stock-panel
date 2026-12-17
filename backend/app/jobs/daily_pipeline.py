@@ -894,6 +894,8 @@ def run_now(
                 _r = _fl.rebalance_account(repo.store.data_dir, _acc["account"], _top)
                 _cfg["last_rebalance_date"] = today.isoformat()
                 _fl.save_live_config(repo.store.data_dir, _acc["account"], _cfg)
+                # 持久化当期目标组合快照 (执行镜像/盘前读取; 2026-12-17 与 quant 对齐)
+                _fl.save_live_target(repo.store.data_dir, _acc["account"], _top, _cfg)
                 logger.info("factor_live rebalance %s: sells=%d buys=%d", _acc["account"], _r["sells"], _r["buys"])
     except Exception as e:
         logger.warning("factor_live rebalance failed (soft): %s", e)
