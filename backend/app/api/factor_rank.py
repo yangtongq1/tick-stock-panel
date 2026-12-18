@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.market_time import cn_today
 from app.api.backtest import _get_engine
+from app.services.ttl_cache import ttl_cache
 
 router = APIRouter(prefix="/api/factor-rank", tags=["factor-rank"])
 
@@ -215,6 +216,7 @@ def _load_panel(engine) -> pl.DataFrame:
     )
 
 
+@ttl_cache(seconds=600, maxsize=8)  # 维表日级更新，缓存 10 分钟抗高频轮询
 def _load_industry_map(engine) -> pl.DataFrame:
     """读同花顺行业归属，返回 symbol -> industry 两列。"""
     repo = getattr(engine, "repo", None)
@@ -232,6 +234,7 @@ def _load_industry_map(engine) -> pl.DataFrame:
     ).unique(subset=["symbol"], keep="last")
 
 
+@ttl_cache(seconds=600, maxsize=8)  # 维表日级更新，缓存 10 分钟抗高频轮询
 def _load_concept_map(engine) -> pl.DataFrame:
     """读同花顺概念归属（ext_gn_ths），返回 symbol -> concept 两列长表（一只股票多概念多行）。
 
@@ -259,6 +262,7 @@ def _load_concept_map(engine) -> pl.DataFrame:
     )
 
 
+@ttl_cache(seconds=600, maxsize=8)  # 维表日级更新，缓存 10 分钟抗高频轮询
 def _load_name_map(engine) -> pl.DataFrame:
     """读 instruments 股票名称与归属，返回 symbol/name/_is_bj/_is_st 列。"""
     repo = getattr(engine, "repo", None)
