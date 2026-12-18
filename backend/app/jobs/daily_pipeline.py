@@ -881,6 +881,16 @@ def run_now(
                 _last = _cfg.get("last_rebalance_date")
                 _interval = int(_cfg.get("rebalance_days", 5))
                 if _last and _fl.trading_days_between(repo.store.data_dir, _last, today.isoformat()) < _interval:
+                    # 非调仓日: 若尚无快照 (功能上线前调仓过 / 新账户), 用当前持仓回填一份,
+                    # 保证执行镜像盘前总能读到「当期目标组合」而非 exists=False。
+                    if _fl.load_live_target(repo.store.data_dir, _acc["account"]) is None:
+                        from app.strategy import paper as _paper
+                        _pos = _paper.load_positions(repo.store.data_dir, _acc["account"])
+                        _cur = [
+                            {"symbol": _s, "name": _s, "close": float(_p.get("avg_cost") or 0.0)}
+                            for _s, _p in _pos.items() if float(_p.get("qty", 0)) > 0
+                        ]
+                        _fl.save_live_target(repo.store.data_dir, _acc["account"], _cur, _cfg)
                     continue
                 _cross, _ = _build_cross_section(_live_engine, _cfg.get("preset"))
                 _top = (

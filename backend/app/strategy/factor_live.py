@@ -680,6 +680,7 @@ def rebalance_account(
     sells: list[dict] = []
     buys: list[dict] = []
     errors: list[str] = []
+    est_sell_proceeds = 0.0
 
     # ── 卖出: 不在目标组合、持有期已满 (受 max_switches 上限约束) ──
     sell_count = 0
@@ -708,8 +709,14 @@ def rebalance_account(
         else:
             sells.append(order)
             sell_count += 1
+            # 卖出回款估算: 换仓时买入资金预检需计入 (卖出 next_open 与买入 next_open
+            # 同日结算, 卖出先成交释放现金)。卖出单 ref_price 常为 None, 用 avg_cost 作参考。
+            est_sell_proceeds += int(cap[0]) * float(pos.get("avg_cost", 0) or 0)
 
     # ── 买入: 目标中未持仓 (受 max_switches 上限约束) ──
+    # 换仓场景: 卖出回款计入买入可用资金, 避免「卖得掉、买不进」导致整仓清仓。
+    _acc = paper.get_account(data_dir, account_id)
+    _buy_cash = (float(_acc.get("cash", 0.0)) if _acc else 0.0) + est_sell_proceeds
     held = set(positions.keys())
     bought = {b["symbol"] for b in buys}
     buy_count = 0
@@ -724,6 +731,7 @@ def rebalance_account(
         order, err = paper.create_order(
             data_dir, sym, "buy", account_id=account_id,
             amount=sz, order_type=ot, ref_price=price, source="factor_live",
+            cash_override=_buy_cash,
         )
         if err:
             errors.append(f"买 {sym}: {err}")

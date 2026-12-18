@@ -377,6 +377,7 @@ def create_order(
     asset_type: str | None = None,
     ref_price: float | None = None,
     source: str = "manual",
+    cash_override: float | None = None,
 ) -> tuple[dict | None, str | None]:
     """创建订单并校验。qty 与 amount 二选一 (amount 按参考价折算百股)。
 
@@ -416,7 +417,7 @@ def create_order(
         if qty <= 0 or qty % LOT_SIZE != 0:
             return None, f"数量必须是 {LOT_SIZE} 的整数倍"
 
-        acc_cash = float(acc["cash"])
+        acc_cash = float(cash_override) if cash_override is not None else float(acc["cash"])
         if side == "buy":
             # 买入资金预检 (按参考价上界估算, 撮合时二次校验)
             est_price = float(ref_price) if ref_price else 0.0
