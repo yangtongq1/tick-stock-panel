@@ -8,7 +8,7 @@ import {
 import {
   api, type AbnormalIntradayRow, type AbnormalOverview, type AbnormalRow,
   type AbnormalStatus, type AuctionBenchmarkItem, type AuctionBenchmarkPayload,
-  type IntradaySignalKey,
+  type AuctionScanPayload, type AuctionScanRow, type IntradaySignalKey,
 } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { storage } from '@/lib/storage'
@@ -173,57 +173,18 @@ function AuctionView({ onOpenStock }: {
     staleTime: 5 * 60_000,
     retry: 1,
   })
-
-  // fuyao 未配置: 整个 tab 的统一引导态 (风向标与全市场扫描都依赖 fuyao),
-  // 不再展示零散的降级卡/占位卡 — 与偏移 tab「监控未开启」空态同款式
-  if (q.data?.state === 'source_unavailable') {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <div className="m-auto rounded-card border border-border bg-surface p-8 text-center">
-          <span className="mx-auto grid h-10 w-10 place-items-center rounded-full bg-cyan-500/10 text-cyan-500 ring-1 ring-cyan-500/20">
-            <Compass className="h-5 w-5" />
-          </span>
-          <div className="mt-3 text-sm font-medium text-foreground">竞价数据源未配置</div>
-          <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-muted">
-            竞价异动 (同花顺盘前风向标与全市场竞价扫描) 依赖 fuyao 数据源,
-            复盘页的龙虎榜同样来自该数据源。在「设置 → 数据源」配置 fuyao API Key 后即可使用。
-          </p>
-          <Link
-            to="/settings?tab=data-sources"
-            className="mt-5 inline-flex h-9 items-center gap-2 rounded-btn bg-accent px-4 text-xs font-medium text-white transition-colors hover:bg-accent/90"
-          >
-            前往配置数据源
-            <ChevronRight className="h-3.5 w-3.5" />
-          </Link>
-        </div>
-      </div>
-    )
-  }
+  // 全市场竞价扫描 (eltdx 数据源, 与风向标 fuyao 相互独立)
+  const scan = useQuery({
+    queryKey: ['auction-scan', 'latest'],
+    queryFn: () => api.auctionScan(),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  })
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 overflow-y-auto">
       <BenchmarkCard q={q} onOpenStock={onOpenStock} />
-
-      {/* 全市场竞价扫描: 采集任务启用后填充 (接口与批量能力已验证) */}
-      <div className="rounded-card border border-dashed border-border bg-surface/50 px-4 py-4">
-        <div className="flex items-start gap-3">
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-elevated/60">
-            <Radar className="h-4 w-4 text-muted/50" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-foreground">全市场竞价扫描</span>
-              <span className="rounded-full border border-border bg-elevated px-2 py-px text-[9px] leading-tight text-muted">
-                待采集任务启用
-              </span>
-            </div>
-            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-              9:25 竞价终态后扫描全市场 (实测 5547 只约 2 秒), 自动筛出高开 ≥5% 且竞价量比 ≥10
-              的标的并按日落盘积累历史。竞价明细无历史接口, 数据从采集启用之日起积累。
-            </p>
-          </div>
-        </div>
-      </div>
+      <AuctionScanCard q={scan} onOpenStock={onOpenStock} />
 
       <p className="px-1 text-[10px] leading-relaxed text-muted/70">
         风向标为同花顺盘前竞价筛选名单 (每日约 5~6 只)。60 日回测: 名单当日开盘买入均值 +0.54%
@@ -259,7 +220,23 @@ function BenchmarkCard({ q, onOpenStock }: {
     )
   }
 
-  // source_unavailable (fuyao 未配置) 由 AuctionView 统一引导态处理, 此处不再分支
+  // fuyao 未配置: 风向标降级卡 (全市场竞价扫描已改用 eltdx, 不受 fuyao 影响)
+  if (d?.state === 'source_unavailable') {
+    return (
+      <div className="flex items-center gap-3 rounded-card border border-border bg-surface/50 px-4 py-3">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-elevated/60">
+          <Compass className="h-4 w-4 text-muted/50" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-medium text-foreground">盘前风向标</div>
+          <p className="mt-0.5 text-[11px] text-muted">依赖 fuyao 数据源, 未配置 API Key。</p>
+        </div>
+        <Link to="/settings?tab=data-sources" className="shrink-0 text-[10px] text-accent hover:underline">
+          配置
+        </Link>
+      </div>
+    )
+  }
 
   if (!d || d.state === 'no_data') {
     return (
@@ -372,6 +349,143 @@ function BenchmarkCard({ q, onOpenStock }: {
       )}
     </div>
   )
+}
+
+// ================================================================
+// 全市场竞价扫描 (eltdx 数据源)
+// ================================================================
+
+function AuctionScanCard({ q, onOpenStock }: {
+  q: UseQueryResult<AuctionScanPayload, Error>
+  onOpenStock: (symbol: string, name?: string, navList?: NavItem[]) => void
+}) {
+  const d = q.data
+  const navItems = useMemo(
+    () => toNavItems((d?.rows ?? []).map(r => ({ symbol: r.symbol, name: r.name }))),
+    [d],
+  )
+
+  // eltdx 未安装: 降级卡
+  if (d?.state === 'source_unavailable') {
+    return (
+      <div className="rounded-card border border-border bg-surface/80">
+        <div className="flex items-start gap-3 px-4 py-4">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-elevated/60">
+            <Radar className="h-4 w-4 text-muted/50" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium text-foreground">全市场竞价扫描</div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+              竞价扫描依赖 eltdx 数据源 (通达信 7709 协议, 免费开源)。在「设置 → 数据源」安装
+              eltdx 插件后即可扫描高开 ≥5% 且竞价量比 ≥10 的标的。
+            </p>
+            <Link
+              to="/settings?tab=data-sources"
+              className="mt-3 inline-flex h-8 items-center gap-1.5 rounded border border-border bg-base px-3 text-[11px] text-secondary transition-colors hover:text-foreground"
+            >
+              前往配置数据源
+              <ChevronRight className="h-3 w-3" />
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const rows = d?.rows ?? []
+  const count = d?.count ?? 0
+
+  return (
+    <div className="rounded-card border border-border bg-surface/80">
+      {/* 头部 */}
+      <div className="flex items-center gap-3 px-4 py-3">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-violet-500/15 text-violet-500 ring-1 ring-violet-500/20">
+          <Radar className="h-4 w-4" />
+        </span>
+        <span className="leading-tight">
+          <span className="text-[13px] font-semibold text-foreground">全市场竞价扫描</span>
+          <span className="mt-0.5 block text-[10px] text-muted">
+            {d?.trade_date ?? '—'} · 高开≥5% 且竞价量比≥10 · {count} 只
+            {d?.candidate_count != null ? ` (高开候选 ${d.candidate_count})` : ''}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={() => q.refetch()}
+          disabled={q.isFetching}
+          className="ml-auto inline-flex h-7 items-center gap-1 rounded border border-border bg-base px-2.5 text-[11px] text-secondary transition-colors hover:text-foreground disabled:opacity-50"
+          title="重新扫描全市场竞价 (9:25 后为竞价终态)"
+        >
+          <RefreshCw className={`h-3 w-3 ${q.isFetching ? 'animate-spin' : ''}`} />
+          扫描
+        </button>
+      </div>
+
+      {/* 内容区 */}
+      {q.isLoading ? (
+        <p className="border-t border-border/60 px-4 py-8 text-center text-[11px] text-muted">正在扫描全市场竞价…</p>
+      ) : !d || d.state === 'no_data' ? (
+        <div className="flex items-center gap-3 border-t border-border/60 px-4 py-3">
+          <span className="text-[11px] text-muted">
+            {d?.message ?? '暂无竞价扫描数据'}
+          </span>
+          <button onClick={() => q.refetch()} className="ml-auto text-[10px] text-accent hover:underline">重试</button>
+        </div>
+      ) : rows.length === 0 ? (
+        <p className="border-t border-border/60 px-4 py-8 text-center text-[11px] text-muted">
+          当前没有高开 ≥5% 且竞价量比 ≥10 的标的
+        </p>
+      ) : (
+        <div>
+          <div className="flex items-center gap-2 border-t border-border/60 bg-elevated/50 px-4 py-1.5 text-[9px] font-medium uppercase tracking-wider text-muted/70">
+            <span className="min-w-0 flex-1">股票</span>
+            <span className="w-16 shrink-0 text-right">竞价涨幅</span>
+            <span className="w-16 shrink-0 text-right">竞价量比</span>
+            <span className="w-20 shrink-0 text-right">竞价量(手)</span>
+            <span className="w-20 shrink-0 text-right">竞价额</span>
+          </div>
+          {rows.map((r: AuctionScanRow) => (
+            <button
+              key={r.symbol}
+              type="button"
+              onClick={() => onOpenStock(r.symbol, r.name ?? undefined, navItems)}
+              className="flex w-full items-center gap-2 border-t border-border/30 px-4 py-2 text-left text-[11px] transition-colors hover:bg-accent/[0.05]"
+              title={`查看 ${r.name ?? r.symbol} 详情 · 竞价量比 ${r.volume_ratio ?? '—'}`}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <span className="truncate text-foreground">{r.name ?? r.symbol}</span>
+                <span className="shrink-0 font-mono text-[9px] text-muted">{r.symbol}</span>
+                {(() => { const b = boardTag(r.symbol); return b && (
+                  <span className={`shrink-0 inline-flex items-center rounded border px-1 text-[8px] font-bold leading-tight ${b.color}`}>
+                    {b.label}
+                  </span>
+                ) })()}
+              </span>
+              <span className={`w-16 shrink-0 text-right font-mono tabular-nums ${priceColorClass(r.open_change_pct)}`}>
+                {r.open_change_pct == null ? '—' : fmtPct(r.open_change_pct)}
+              </span>
+              <span className="w-16 shrink-0 text-right font-mono tabular-nums text-secondary">
+                {r.volume_ratio == null ? '—' : `×${r.volume_ratio.toFixed(1)}`}
+              </span>
+              <span className="w-20 shrink-0 text-right font-mono tabular-nums text-secondary">
+                {r.open_volume == null ? '—' : r.open_volume.toLocaleString()}
+              </span>
+              <span className="w-20 shrink-0 text-right font-mono tabular-nums text-secondary">
+                {r.open_amount == null ? '—' : fmtAmount(r.open_amount)}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 竞价成交额 (元) → 万/亿 短格式 */
+function fmtAmount(yuan: number): string {
+  if (yuan >= 1e8) return `${(yuan / 1e8).toFixed(2)}亿`
+  if (yuan >= 1e4) return `${(yuan / 1e4).toFixed(0)}万`
+  return yuan.toFixed(0)
 }
 
 // ================================================================

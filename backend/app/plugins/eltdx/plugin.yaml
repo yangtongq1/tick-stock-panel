@@ -1,0 +1,19 @@
+# eltdx — 通达信 7709 协议开源 Python API (https://github.com/electkismet/eltdx)
+# 竞价异动专用数据源 (非通用行情路由):
+#   全市场竞价终态批量快照 (get_snapshots, 极快) → 高开初筛
+#   单只竞价逐秒明细 (auction_data, 含历史日期) → 竞价量比复筛
+# 许可: 非商业学习研究; 禁止生产环境与自动化交易 (见项目 LICENSE)。
+
+name: eltdx
+display_name: "eltdx"
+runtime: python
+entry: app.plugins.eltdx.provider:EltdxProvider
+check: app.plugins.eltdx.provider:availability
+datasets: []   # 竞价扫描为非路由数据集, 不进标准数据集切换(避免误作通用实时源)
+description: "通达信 7709 协议开源数据源 (Python API, 免费免 Key)。竞价异动专用: 全市场竞价终态批量快照做高开初筛, 命中候选逐只补竞价量比与竞价明细 (含历史日期)。"
+install_hint: "点击「安装依赖」安装 eltdx (Windows x64 预编译 wheel, Python 3.10-3.14 免 Rust)。"
+homepage: "https://github.com/electkismet/eltdx"
+usage_notes:
+  - "竞价扫描: 全市场快照批量初筛高开≥5%, 命中候选逐只补竞价量比≥10"
+  - "竞价明细 (open_price/open_volume/open_amount + 逐秒明细) 支持历史日期, 补齐「竞价无历史接口」短板"
+  - "许可: 非商业学习研究用途, 禁止生产环境与自动化交易"

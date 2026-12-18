@@ -1460,6 +1460,29 @@ export interface AbnormalIntradayPayload {
   rows?: AbnormalIntradayRow[]
 }
 
+// ===== 全市场竞价扫描 (eltdx 数据源, 异动监控「竞价异动」tab) =====
+export interface AuctionScanRow {
+  symbol: string
+  name?: string | null
+  open?: number | null             // 竞价开盘价
+  prev_close?: number | null       // 昨收
+  open_change_pct?: number | null  // 竞价涨跌幅 (小数制)
+  open_volume?: number | null      // 竞价成交量 (手)
+  prev_open_volume?: number | null // 上一交易日竞价量 (手)
+  volume_ratio?: number | null     // 竞价量比 (今日/昨日)
+  open_amount?: number | null      // 竞价成交额 (元)
+}
+
+export interface AuctionScanPayload {
+  state: 'ok' | 'source_unavailable' | 'no_data'
+  trade_date?: string | null
+  count?: number
+  candidate_count?: number
+  scanned?: number
+  message?: string
+  rows?: AuctionScanRow[]
+}
+
 export interface MonitorRule {
   id: string
   name: string
@@ -5453,6 +5476,12 @@ export const api = {
     }),
 
   // ===== Abnormal Moves (异动监控: 竞价/盘中/偏移) =====
+  /** 全市场竞价扫描 (eltdx 数据源): 高开≥5% 且竞价量比≥10 的标的; 当日现拉, 历史读缓存 */
+  auctionScan: (date?: string) =>
+    request<AuctionScanPayload>(
+      `/api/abnormal/auction-scan${date ? `?date=${encodeURIComponent(date)}` : ''}`,
+    ),
+
   abnormalOverview: (minCloseness = 0.5, limit = 200) =>
     request<AbnormalOverview>(
       `/api/abnormal/overview?min_closeness=${minCloseness}&limit=${limit}`,
