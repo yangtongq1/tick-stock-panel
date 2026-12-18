@@ -788,13 +788,18 @@ def _compute_scores(
     return df.with_columns(composite.alias("composite_score")).drop(z_cols + snap_z_cols)
 
 
-@ttl_cache(seconds=60, maxsize=4, key_fn=lambda engine, preset=None: preset)
+@ttl_cache(seconds=300, maxsize=4, key_fn=lambda engine, preset=None: preset)
 def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFrame, str]:
     """加载最新截面，附加因子 z-score、风格得分、综合得分与行业。
 
-    结果缓存 60s（按 preset 区分）：rank/ic/portfolio/attribution 等多个端点
+    结果缓存 300s（按 preset 区分）：rank/ic/portfolio/attribution 等多个端点
     共享同一份截面，高并发下只重算一次，其余命中内存（polars 不可变操作，
     缓存 DataFrame 被调用方 sort/filter 不会污染缓存）。
+
+    截面基于最新交易日 (cn_today) 全市场因子面板, 属盘后日级数据; 子因子中的
+    舆情/资金/红利/龙虎榜/筹码均有各自更长周期的独立缓存 (6h~24h 或日级),
+    60s 过期只会让盘中反复切回因子页时每 60s 重算一次全市场面板 (最重的单点),
+    300s 显著摊薄重算频率且不损失任何盘后正确性。
     """
     panel = _load_panel(engine)
     if panel.is_empty():

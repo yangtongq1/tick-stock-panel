@@ -641,3 +641,35 @@ def build_market_overview(
         "concept_rank": concept_rank,
         "industry_rank": industry_rank,
     })
+
+
+def warm_dimension_cache(repo) -> None:
+    """启动预热: 预填行业/概念 ext 维表解析缓存, 避免看板首次打开现场读全市场 parquet。
+
+    build_market_overview 里的 _dimension_rank(概念/行业各一次) 每次重建都要遍历
+    ExtConfigStore 的行业/概念 config 并 _read_ext_rows 读全市场 parquet —— 冷启动后
+    _EXT_ROWS_CACHE 为空, 首次打开看板会多付这段 I/O (行业 6027 只 + 概念多行, 约 1~3s)。
+    本函数在 enriched 预热完成后由 main 后台调用, 提前把维度行塞进进程级缓存, 首次打开即命中。
+
+    纯幂等 + 全程吞异常: 已有缓存则 skip, 失败不影响主流程 (下次请求自然懒加载)。
+    """
+    store = getattr(repo, "store", None)
+    data_dir = getattr(store, "data_dir", None)
+    if data_dir is None:
+        return
+    try:
+        configs = ExtConfigStore(data_dir).load_all()
+    except Exception:  # noqa: BLE001
+        return
+    for kind in ("concept", "industry"):
+        for config in configs:
+            # 与 _dimension_rank 对齐: 行业维度跳过"股池"类异动标签源 (标签被截断会污染榜名)
+            if kind == "industry" and "股池" in (config.label or ""):
+                continue
+            field = _dimension_field(config, kind)
+            if not field:
+                continue
+            try:
+                _read_ext_rows(data_dir, config, field)
+            except Exception:  # noqa: BLE001
+                continue

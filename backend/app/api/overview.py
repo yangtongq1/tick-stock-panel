@@ -18,7 +18,12 @@ from app.services.screener import ScreenerService
 
 router = APIRouter(prefix="/api/overview", tags=["overview"])
 
-_CACHE_TTL = 5.0
+# 看板聚合结果缓存 TTL。盘中实时性由 quote_service._broadcast_quote_updated 主动
+# invalidate_overview_cache() 保障 (每次行情刷新即失效), 此 TTL 仅为兜底:
+# 盘后无行情刷新时, 用户反复打开/切回看板不应每次都全量重建 (读全市场 enriched +
+# 行业/概念 ext parquet)。30s 兜底远低于任何数据落盘频率, 且手动「重载」先走
+# refreshCache → invalidate 再 refetch, 不受此 TTL 约束。
+_CACHE_TTL = 30.0
 _cache: dict[str, Any] | None = None
 _cache_key: str | None = None
 _cache_ts: float = 0.0

@@ -483,9 +483,35 @@ async def _application_lifespan(app: FastAPI):
         if not matrix_prewarm_owner.schedule(_prewarm):
             logger.info("matrix cache prewarm already running or shutting down, skip")
 
-    repo._on_refresh_done = _schedule_matrix_cache_prewarm  # noqa: SLF001
-    if repo.enriched_ready:
+    def _schedule_view_warmup() -> None:
+        """enriched 预热完成后, 后台预填看板 ext 维度缓存 (行业/概念热度榜)。
+
+        看板 /api/overview/market 的行业/概念热度榜每次重建都要遍历 ext config 读
+        全市场 parquet (冷启动首读 1~3s), 这是「首次打开看板偏慢」的 I/O 主因。
+        在 enriched 就绪后提前塞进进程级缓存, 用户首次打开即命中。独立 daemon 线程,
+        不占 matrix prewarm 的 heavy 槽; 全程吞异常, 失败下次请求自然懒加载。
+        """
+        import threading as _threading
+        import time as _time
+
+        def _warm() -> None:
+            try:
+                from app.services.market_overview_builder import warm_dimension_cache
+                t0 = _time.perf_counter()
+                warm_dimension_cache(repo)
+                logger.info("view warmup done (%.2fs)", _time.perf_counter() - t0)
+            except Exception:  # noqa: BLE001
+                logger.exception("view warmup failed")
+
+        _threading.Thread(target=_warm, name="view-warmup", daemon=True).start()
+
+    def _on_refresh_done_all() -> None:
         _schedule_matrix_cache_prewarm()
+        _schedule_view_warmup()
+
+    repo._on_refresh_done = _on_refresh_done_all  # noqa: SLF001
+    if repo.enriched_ready:
+        _on_refresh_done_all()
 
     # 通用监控规则引擎: 启动时 reload 规则到内存态 (修复重启后告警失效)
     from app.services import preferences

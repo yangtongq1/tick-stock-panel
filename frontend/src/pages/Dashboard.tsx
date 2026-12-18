@@ -80,7 +80,9 @@ export function Dashboard() {
   const overview = useQuery({
     queryKey: QK.overviewMarket(selectedDate),
     queryFn: () => api.overviewMarket(selectedDate),
-    staleTime: 5_000,
+    // 后端 /api/overview/market 聚合结果缓存 30s (盘中由行情刷新主动失效),
+    // 前端同步放宽到 30s, 避免每次切回看板都触发后端全量重建 (读全市场 enriched)。
+    staleTime: 30_000,
     placeholderData: (prev) => prev,
   })
   const data = overview.data
