@@ -788,8 +788,14 @@ def _compute_scores(
     return df.with_columns(composite.alias("composite_score")).drop(z_cols + snap_z_cols)
 
 
+@ttl_cache(seconds=60, maxsize=4, key_fn=lambda engine, preset=None: preset)
 def _build_cross_section(engine, preset: str | None = None) -> tuple[pl.DataFrame, str]:
-    """加载最新截面，附加因子 z-score、风格得分、综合得分与行业。"""
+    """加载最新截面，附加因子 z-score、风格得分、综合得分与行业。
+
+    结果缓存 60s（按 preset 区分）：rank/ic/portfolio/attribution 等多个端点
+    共享同一份截面，高并发下只重算一次，其余命中内存（polars 不可变操作，
+    缓存 DataFrame 被调用方 sort/filter 不会污染缓存）。
+    """
     panel = _load_panel(engine)
     if panel.is_empty():
         raise HTTPException(status_code=400, detail="当前无可用因子数据")
