@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import {
-  Activity, ChevronRight, Compass, FlaskConical, HelpCircle, History, Power,
+  Activity, Compass, FlaskConical, HelpCircle, History, Power,
   Radar, RefreshCw, Ruler, Search, Settings2,
 } from 'lucide-react'
 import {
@@ -22,7 +22,7 @@ import { useQuoteStatus } from '@/lib/useSharedQueries'
 /**
  * 异动监控 — 全时段异动中心, 按交易时间线分三个 tab:
  *
- * - 竞价异动 (盘前 9:15-9:25): 同花顺短线风向标名单 + 全市场竞价扫描 (待采集任务)
+ * - 竞价异动 (盘前 9:15-9:25): 同花顺短线风向标名单 + 高开异动 (复用 enriched 快照)
  * - 盘中异动 (盘中实时): enriched 当日信号聚合 — 涨停/炸板/翘板/跌停/新高/新低/放量
  * - 偏移异动 (多日累计): 交易所异动规则口径 (3日±20%/30%/40%, 10日+100%, 30日+200%)
  *   实时计算个股「偏离值/阈值」接近度, 找出处于异动边缘的标的。
@@ -55,7 +55,7 @@ const REFRESH_MS = 60_000
 type AbnormalTab = 'auction' | 'intraday' | 'deviation'
 
 const TAB_META: Array<{ key: AbnormalTab; label: string; icon: typeof Compass; desc: string }> = [
-  { key: 'auction', label: '竞价异动', icon: Compass, desc: '盘前 9:15-9:25 · 同花顺风向标 + 竞价扫描' },
+  { key: 'auction', label: '竞价异动', icon: Compass, desc: '盘前 9:15-9:25 · 同花顺风向标 + 高开异动' },
   { key: 'intraday', label: '盘中异动', icon: Activity, desc: '当日量价信号 · 涨停/炸板/翘板/新高新低/放量' },
   { key: 'deviation', label: '偏移异动', icon: Ruler, desc: '多日累计偏离值 · 交易所异动规则接近度' },
 ]
@@ -173,7 +173,7 @@ function AuctionView({ onOpenStock }: {
     staleTime: 5 * 60_000,
     retry: 1,
   })
-  // 全市场竞价扫描 (eltdx 数据源, 与风向标 fuyao 相互独立)
+  // 竞价高开异动 (复用 enriched 快照, 与风向标 fuyao 相互独立)
   const scan = useQuery({
     queryKey: ['auction-scan', 'latest'],
     queryFn: () => api.auctionScan(),
@@ -220,7 +220,7 @@ function BenchmarkCard({ q, onOpenStock }: {
     )
   }
 
-  // fuyao 未配置: 风向标降级卡 (全市场竞价扫描已改用 eltdx, 不受 fuyao 影响)
+  // fuyao 未配置: 风向标降级卡 (高开异动复用 enriched, 不受 fuyao 影响)
   if (d?.state === 'source_unavailable') {
     return (
       <div className="flex items-center gap-3 rounded-card border border-border bg-surface/50 px-4 py-3">
@@ -352,7 +352,7 @@ function BenchmarkCard({ q, onOpenStock }: {
 }
 
 // ================================================================
-// 全市场竞价扫描 (eltdx 数据源)
+// 竞价高开异动 (复用 enriched 快照)
 // ================================================================
 
 function AuctionScanCard({ q, onOpenStock }: {
@@ -365,33 +365,6 @@ function AuctionScanCard({ q, onOpenStock }: {
     [d],
   )
 
-  // eltdx 未安装: 降级卡
-  if (d?.state === 'source_unavailable') {
-    return (
-      <div className="rounded-card border border-border bg-surface/80">
-        <div className="flex items-start gap-3 px-4 py-4">
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-elevated/60">
-            <Radar className="h-4 w-4 text-muted/50" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-medium text-foreground">全市场竞价扫描</div>
-            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-              竞价扫描依赖 eltdx 数据源 (通达信 7709 协议, 免费开源)。在「设置 → 数据源」安装
-              eltdx 插件后即可扫描高开 ≥5% 且竞价量比 ≥10 的标的。
-            </p>
-            <Link
-              to="/settings?tab=data-sources"
-              className="mt-3 inline-flex h-8 items-center gap-1.5 rounded border border-border bg-base px-3 text-[11px] text-secondary transition-colors hover:text-foreground"
-            >
-              前往配置数据源
-              <ChevronRight className="h-3 w-3" />
-            </Link>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
   const rows = d?.rows ?? []
   const count = d?.count ?? 0
 
@@ -403,10 +376,9 @@ function AuctionScanCard({ q, onOpenStock }: {
           <Radar className="h-4 w-4" />
         </span>
         <span className="leading-tight">
-          <span className="text-[13px] font-semibold text-foreground">全市场竞价扫描</span>
+          <span className="text-[13px] font-semibold text-foreground">竞价高开异动</span>
           <span className="mt-0.5 block text-[10px] text-muted">
-            {d?.trade_date ?? '—'} · 高开≥5% 且竞价量比≥10 · {count} 只
-            {d?.candidate_count != null ? ` (高开候选 ${d.candidate_count})` : ''}
+            {d?.trade_date ?? '—'} · 高开≥5% · {count} 只
           </span>
         </span>
         <button
@@ -414,35 +386,34 @@ function AuctionScanCard({ q, onOpenStock }: {
           onClick={() => q.refetch()}
           disabled={q.isFetching}
           className="ml-auto inline-flex h-7 items-center gap-1 rounded border border-border bg-base px-2.5 text-[11px] text-secondary transition-colors hover:text-foreground disabled:opacity-50"
-          title="重新扫描全市场竞价 (9:25 后为竞价终态)"
+          title="刷新高开异动 (随 enriched 最新日更新)"
         >
           <RefreshCw className={`h-3 w-3 ${q.isFetching ? 'animate-spin' : ''}`} />
-          扫描
+          刷新
         </button>
       </div>
 
       {/* 内容区 */}
       {q.isLoading ? (
-        <p className="border-t border-border/60 px-4 py-8 text-center text-[11px] text-muted">正在扫描全市场竞价…</p>
+        <p className="border-t border-border/60 px-4 py-8 text-center text-[11px] text-muted">正在读取高开异动…</p>
       ) : !d || d.state === 'no_data' ? (
         <div className="flex items-center gap-3 border-t border-border/60 px-4 py-3">
           <span className="text-[11px] text-muted">
-            {d?.message ?? '暂无竞价扫描数据'}
+            {d?.message ?? '暂无高开异动数据'}
           </span>
           <button onClick={() => q.refetch()} className="ml-auto text-[10px] text-accent hover:underline">重试</button>
         </div>
       ) : rows.length === 0 ? (
         <p className="border-t border-border/60 px-4 py-8 text-center text-[11px] text-muted">
-          当前没有高开 ≥5% 且竞价量比 ≥10 的标的
+          当前没有高开 ≥5% 的标的
         </p>
       ) : (
         <div>
           <div className="flex items-center gap-2 border-t border-border/60 bg-elevated/50 px-4 py-1.5 text-[9px] font-medium uppercase tracking-wider text-muted/70">
             <span className="min-w-0 flex-1">股票</span>
-            <span className="w-16 shrink-0 text-right">竞价涨幅</span>
-            <span className="w-16 shrink-0 text-right">竞价量比</span>
-            <span className="w-20 shrink-0 text-right">竞价量(手)</span>
-            <span className="w-20 shrink-0 text-right">竞价额</span>
+            <span className="w-16 shrink-0 text-right">开盘价</span>
+            <span className="w-16 shrink-0 text-right">昨收</span>
+            <span className="w-16 shrink-0 text-right">高开幅度</span>
           </div>
           {rows.map((r: AuctionScanRow) => (
             <button
@@ -450,7 +421,7 @@ function AuctionScanCard({ q, onOpenStock }: {
               type="button"
               onClick={() => onOpenStock(r.symbol, r.name ?? undefined, navItems)}
               className="flex w-full items-center gap-2 border-t border-border/30 px-4 py-2 text-left text-[11px] transition-colors hover:bg-accent/[0.05]"
-              title={`查看 ${r.name ?? r.symbol} 详情 · 竞价量比 ${r.volume_ratio ?? '—'}`}
+              title={`查看 ${r.name ?? r.symbol} 详情 · 高开 ${r.open_change_pct == null ? '—' : fmtPct(r.open_change_pct)}`}
             >
               <span className="flex min-w-0 flex-1 items-center gap-1.5">
                 <span className="truncate text-foreground">{r.name ?? r.symbol}</span>
@@ -461,17 +432,14 @@ function AuctionScanCard({ q, onOpenStock }: {
                   </span>
                 ) })()}
               </span>
-              <span className={`w-16 shrink-0 text-right font-mono tabular-nums ${priceColorClass(r.open_change_pct)}`}>
-                {r.open_change_pct == null ? '—' : fmtPct(r.open_change_pct)}
+              <span className="w-16 shrink-0 text-right font-mono tabular-nums text-secondary">
+                {r.open == null ? '—' : fmtPrice(r.open)}
               </span>
               <span className="w-16 shrink-0 text-right font-mono tabular-nums text-secondary">
-                {r.volume_ratio == null ? '—' : `×${r.volume_ratio.toFixed(1)}`}
+                {r.prev_close == null ? '—' : fmtPrice(r.prev_close)}
               </span>
-              <span className="w-20 shrink-0 text-right font-mono tabular-nums text-secondary">
-                {r.open_volume == null ? '—' : r.open_volume.toLocaleString()}
-              </span>
-              <span className="w-20 shrink-0 text-right font-mono tabular-nums text-secondary">
-                {r.open_amount == null ? '—' : fmtAmount(r.open_amount)}
+              <span className={`w-16 shrink-0 text-right font-mono tabular-nums ${priceColorClass(r.open_change_pct)}`}>
+                {r.open_change_pct == null ? '—' : fmtPct(r.open_change_pct)}
               </span>
             </button>
           ))}
@@ -479,13 +447,6 @@ function AuctionScanCard({ q, onOpenStock }: {
       )}
     </div>
   )
-}
-
-/** 竞价成交额 (元) → 万/亿 短格式 */
-function fmtAmount(yuan: number): string {
-  if (yuan >= 1e8) return `${(yuan / 1e8).toFixed(2)}亿`
-  if (yuan >= 1e4) return `${(yuan / 1e4).toFixed(0)}万`
-  return yuan.toFixed(0)
 }
 
 // ================================================================

@@ -319,3 +319,53 @@ def build_intraday(repo: Any, limit: int = 500) -> dict[str, Any]:
         r.pop("_prio", None)
     return {"cache_date": cache_date.isoformat() if cache_date else None,
             "counts": counts, "rows": rows[:limit]}
+
+
+# ================================================================
+# 竞价异动 (高开异动, 异动监控「竞价」tab)
+#
+# 数据源: enriched 最新快照 (零新增采集/数据源/依赖)。
+# A 股开盘价由 9:25 集合竞价撮合产生, enriched 的 open 列即竞价开盘价,
+# prev_close 为昨收; 高开幅度 = open/prev_close - 1, 与盘中/偏移异动同构,
+# 直接复用 repo.get_enriched_latest() 的缓存筛选, 不引入独立数据源。
+# 口径说明: open/prev_close 均为前复权, 除权除息日比例略有失真 (与 change_pct
+# 同口径, 属 TSP 既有约定); 竞价量比/竞价明细不在 enriched 列内, 故不支持。
+# ================================================================
+
+_AUCTION_GAP_PCT = 0.05  # 高开阈值 (小数制, 5%)
+_AUCTION_COLS = ("symbol", "name", "open", "prev_close")
+
+
+def build_auction(repo: Any, *, min_gap: float = _AUCTION_GAP_PCT, limit: int = 200) -> dict[str, Any]:
+    """enriched 最新快照 → 高开异动命中行 (按高开幅度降序)。"""
+    df, cache_date = repo.get_enriched_latest()
+    empty = {"state": "no_data",
+             "trade_date": cache_date.isoformat() if cache_date else None,
+             "count": 0, "rows": []}
+    if df.is_empty() or "symbol" not in df.columns:
+        return empty
+    if not {"open", "prev_close"} <= set(df.columns):
+        return empty
+
+    cols = [c for c in _AUCTION_COLS if c in df.columns]
+    sub = (
+        df.select(cols)
+        .filter((pl.col("open") > 0) & (pl.col("prev_close") > 0))
+        .with_columns((pl.col("open") / pl.col("prev_close") - 1).alias("open_change_pct"))
+        .filter(pl.col("open_change_pct") >= min_gap)
+        .sort("open_change_pct", descending=True)
+    )
+    total = sub.height
+
+    rows: list[dict[str, Any]] = []
+    for r in sub.head(limit).iter_rows(named=True):
+        rows.append({
+            "symbol": str(r["symbol"]),
+            "name": r.get("name"),
+            "open": round(float(r["open"]), 3),
+            "prev_close": round(float(r["prev_close"]), 3),
+            "open_change_pct": round(float(r["open_change_pct"]), 4),
+        })
+    return {"state": "ok",
+            "trade_date": cache_date.isoformat() if cache_date else None,
+            "count": total, "rows": rows}

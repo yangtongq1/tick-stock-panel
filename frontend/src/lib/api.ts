@@ -1460,25 +1460,19 @@ export interface AbnormalIntradayPayload {
   rows?: AbnormalIntradayRow[]
 }
 
-// ===== 全市场竞价扫描 (eltdx 数据源, 异动监控「竞价异动」tab) =====
+// ===== 竞价高开异动 (复用 enriched 快照, 异动监控「竞价异动」tab) =====
 export interface AuctionScanRow {
   symbol: string
   name?: string | null
-  open?: number | null             // 竞价开盘价
-  prev_close?: number | null       // 昨收
-  open_change_pct?: number | null  // 竞价涨跌幅 (小数制)
-  open_volume?: number | null      // 竞价成交量 (手)
-  prev_open_volume?: number | null // 上一交易日竞价量 (手)
-  volume_ratio?: number | null     // 竞价量比 (今日/昨日)
-  open_amount?: number | null      // 竞价成交额 (元)
+  open?: number | null             // 前复权开盘价 (集合竞价开盘价)
+  prev_close?: number | null       // 前复权昨收
+  open_change_pct?: number | null  // 高开幅度 (小数制, 0.05 = 5%)
 }
 
 export interface AuctionScanPayload {
-  state: 'ok' | 'source_unavailable' | 'no_data'
+  state: 'ok' | 'no_data'
   trade_date?: string | null
   count?: number
-  candidate_count?: number
-  scanned?: number
   message?: string
   rows?: AuctionScanRow[]
 }
