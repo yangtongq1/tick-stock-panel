@@ -38,6 +38,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # 关闭 Invoke-WebRequest 进度条污染输出
 $Root = $PSScriptRoot
+# ==== 主目录标签：默认拉主目录，防止从 worktree/副本误启动 ====
+$PrimaryHome = 'C:\Users\admin\WorkBuddy\2026-11-13-14-08-19\tick-stock-panel'
+if ($Root -ine $PrimaryHome) {
+    Write-Warning "[tsp] 检测到非主目录启动: $Root"
+    Write-Warning "[tsp] 已自动切换到主目录: $PrimaryHome"
+    $Root = $PrimaryHome
+    Set-Location $Root
+}
 $Scripts = Join-Path $Root 'scripts'
 $LogDir = Join-Path $Root 'data\logs'
 $Py = Join-Path $Root 'backend\.venv\Scripts\python.exe'

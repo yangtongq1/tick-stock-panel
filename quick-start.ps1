@@ -19,6 +19,14 @@ param([switch]$Rebuild)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $Root = (Get-Location).Path
+# ==== 主目录标签：默认拉主目录，防止从 worktree/副本误启动 ====
+$PrimaryHome = 'C:\Users\admin\WorkBuddy\2026-11-13-14-08-19\tick-stock-panel'
+if ($Root -ine $PrimaryHome) {
+    Write-Warning "[tsp] 检测到非主目录启动: $Root"
+    Write-Warning "[tsp] 已自动切换到主目录: $PrimaryHome"
+    Set-Location $PrimaryHome
+    $Root = $PrimaryHome
+}
 
 function Test-Http($Url) {
   # 只要有 HTTP 响应 (含 4xx/5xx) 即认为服务存活——不能因上游数据源抖动误判
